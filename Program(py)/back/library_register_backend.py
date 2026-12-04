@@ -1,5 +1,5 @@
 """Backend for the Library Register application.
-
+ 
 This module contains Bluetooth SPP communication, CSV synchronization,
 Excel conversion, and date-range visitor statistics. It intentionally contains
 no GUI code; the existing CustomTkinter UI can continue importing its API.
