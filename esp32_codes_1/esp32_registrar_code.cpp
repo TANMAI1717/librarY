@@ -545,8 +545,9 @@ void scanForVisitor() {
   Serial.print(visitor.name);
   Serial.print(F(" | USN: "));
   Serial.println(visitor.usn);
-  recordVisit(visitor);
-  rememberCard(uid);
+  // Start the cooldown only if the visit was saved, so a failed write
+  // (e.g. SD error) lets the visitor tap again right away.
+  if (recordVisit(visitor)) rememberCard(uid);
   finishCardSession();
 }
 
