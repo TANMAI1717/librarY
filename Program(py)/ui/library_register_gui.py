@@ -523,11 +523,22 @@ class IconTile(ctk.CTkLabel):
     _pictures: dict[tuple, object] = {}
 
     def __init__(
-        self, parent, fonts: Fonts, symbol: str, fallback: str, colour: str, size: int, radius: int, glyph: int
+        self,
+        parent,
+        fonts: Fonts,
+        symbol: str,
+        fallback: str,
+        colour: str,
+        size: int,
+        radius: int,
+        glyph: int,
+        margin: int = 0,
     ) -> None:
         self._tile_colour = colour
         self._tile_spec = (symbol, fallback, size, radius, glyph)
         self._faded: dict[tuple, ctk.CTkImage] = {}
+        # Clear space around the tile so it can grow a little.
+        self.margin = margin if Image is not None else 0
         if Image is None:
             font = fonts.icon_large if size > 30 else fonts.icon_small
             super().__init__(
@@ -541,7 +552,8 @@ class IconTile(ctk.CTkLabel):
                 text_color=TOKENS["on_accent"],
             )
         else:
-            super().__init__(parent, text="", width=size, height=size, image=self._tile_image(colour))
+            side = size + 2 * self.margin
+            super().__init__(parent, text="", width=side, height=side, image=self._tile_image(colour))
 
     def set_colour(self, colour: str) -> None:
         if colour == self._tile_colour:
@@ -563,19 +575,65 @@ class IconTile(ctk.CTkLabel):
         key = (self._tile_colour, level)
         image = self._faded.get(key)
         if image is None:
-            size = self._tile_spec[2]
             pictures = []
             for tone in TOKENS[self._tile_colour]:
-                picture = self._tile_picture(tone).resize((size * 3, size * 3), Image.LANCZOS)
+                picture = self._framed(self._tile_picture(tone), 3)
                 picture.putalpha(picture.getchannel("A").point(lambda a: round(a * level)))
                 pictures.append(picture)
-            image = self._faded[key] = ctk.CTkImage(light_image=pictures[0], dark_image=pictures[1], size=(size, size))
+            image = self._faded[key] = self._tile_ctk_image(pictures)
+        self.configure(image=image)
+
+    def set_look(self, colour_from: str, colour_to: str, mix: float, scale: float = 1.0) -> None:
+        """Show the tile ``mix`` of the way from one colour to another, at ``scale`` of its size."""
+        self._tile_colour = colour_to
+        mix = min(max(mix, 0.0), 1.0)
+        if Image is None:
+            self.configure(fg_color=_mix_pair(TOKENS[colour_from], TOKENS[colour_to], mix))
+            return
+        limit = 1 + self.margin / self._tile_spec[2]
+        mix = round(mix * 8) / 8
+        scale = round(min(max(scale, 0.8), limit) * 50) / 50
+        if mix >= 1 or colour_from == colour_to:
+            colour_from, mix = colour_to, 1.0
+        if mix >= 1 and scale == 1:
+            self.configure(image=self._tile_image(colour_to))
+            return
+        key = ("look", colour_from, colour_to, mix, scale)
+        image = self._faded.get(key)
+        if image is None:
+            pictures = []
+            for start, end in zip(TOKENS[colour_from], TOKENS[colour_to]):
+                picture = self._tile_picture(end)
+                if mix < 1:
+                    picture = Image.blend(self._tile_picture(start), picture, mix)
+                pictures.append(self._framed(picture, 3, scale))
+            image = self._faded[key] = self._tile_ctk_image(pictures)
         self.configure(image=image)
 
     def _tile_image(self, colour: str) -> ctk.CTkImage:
+        key = ("rest", colour)
+        image = self._faded.get(key)
+        if image is None:
+            pictures = [self._framed(self._tile_picture(tone), 8) for tone in TOKENS[colour]]
+            image = self._faded[key] = self._tile_ctk_image(pictures)
+        return image
+
+    def _tile_ctk_image(self, pictures: list) -> ctk.CTkImage:
+        side = self._tile_spec[2] + 2 * self.margin
+        return ctk.CTkImage(light_image=pictures[0], dark_image=pictures[1], size=(side, side))
+
+    def _framed(self, picture, k: int, scale: float = 1.0):
+        """The tile picture at ``k`` pixels per point, ``scale`` of its size, centred in its space."""
         size = self._tile_spec[2]
-        light, dark = (self._tile_picture(tone) for tone in TOKENS[colour])
-        return ctk.CTkImage(light_image=light, dark_image=dark, size=(size, size))
+        full = (size + 2 * self.margin) * k
+        side = round(size * k * scale)
+        if side != picture.width:
+            picture = picture.resize((side, side), Image.LANCZOS)
+        if side == full:
+            return picture
+        canvas = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+        canvas.paste(picture, ((full - side) // 2, (full - side) // 2))
+        return canvas
 
     def _tile_picture(self, tone: str):
         symbol, fallback, size, radius, glyph = self._tile_spec
@@ -592,8 +650,12 @@ class IconTile(ctk.CTkLabel):
             text = SYMBOLS[symbol]
         except (OSError, KeyError):
             font, text = ImageFont.truetype(str(FONT_DIR / "Inter-Bold.ttf"), round(glyph * k * 0.62)), fallback
-        x0, y0, x1, y1 = draw.textbbox((0, 0), text, font=font)
-        draw.text(((size * k - (x1 - x0)) / 2 - x0, (size * k - (y1 - y0)) / 2 - y0), text, font=font, fill="#FFFFFF")
+        ink = Image.new("L", (size * k * 2, size * k * 2), 0)
+        ImageDraw.Draw(ink).text((size * k // 2, size * k // 2), text, font=font, fill=255)
+        box = ink.getbbox()
+        if box is not None:
+            ink = ink.crop(box)
+            picture.paste("#FFFFFF", ((size * k - ink.width) // 2, (size * k - ink.height) // 2), ink)
         IconTile._pictures[key] = picture
         return picture
 
@@ -632,8 +694,10 @@ def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = Fal
 
 
 class SidebarItem(ctk.CTkFrame):
-    """A sidebar row: small icon square, title, trailing check when done.
-    """
+    """A sidebar row: small icon square, title, trailing check when done."""
+
+    PRESS_SCALE = 0.86
+    NUDGE = 3.5  # px a locked step moves when clicked
 
     def __init__(self, parent, fonts: Fonts, title: str, symbol: str, fallback: str, icon_colour: str, command) -> None:
         super().__init__(parent, fg_color=TOKENS["sidebar"], corner_radius=CONTROL_CORNER, height=32)
@@ -642,42 +706,74 @@ class SidebarItem(ctk.CTkFrame):
         self.enabled = True
         self.unlocked = True
         self.selected = False
-        self.hovered = False
+        self.done = False
+        self.pressed = False
         self._painted: tuple | None = None
+        self._placed: tuple | None = None
+        self._icon_from = self._icon_to = icon_colour
         self._selection = Spring(self, self._paint, response=0.26, damping=1.0, precision=0.004)
+        self._hover = Spring(self, self._paint, response=0.16, damping=1.0, precision=0.01)
+        self._press = Spring(self, self._paint, response=0.12, damping=1.0, precision=0.01)
+        self._tick = Spring(self, self._place, response=0.32, damping=0.75, precision=0.01)
+        self._nudge = Spring(self, self._place, response=0.11, damping=0.22, precision=0.05)
+        self._icon_mix = Spring(self, self._draw_icon, value=1.0, response=0.45, damping=1.0, precision=0.01)
+        self._icon_scale = Spring(self, self._draw_icon, value=1.0, response=0.3, damping=0.6, precision=0.004)
+        self._springs = (
+            self._selection, self._hover, self._press, self._tick, self._nudge, self._icon_mix, self._icon_scale
+        )
         self.grid_columnconfigure(1, weight=1)
 
-        self.icon = IconTile(self, fonts, symbol, fallback, icon_colour, 20, 5, 15)
-        self.icon.grid(row=0, column=0, padx=(8, 8), pady=6)
+        self.icon = IconTile(self, fonts, symbol, fallback, icon_colour, 20, 5, 15, margin=2)
+        self._icon_pad = 8 - self.icon.margin
+        self.icon.grid(row=0, column=0, padx=(self._icon_pad, self._icon_pad), pady=6 - self.icon.margin)
         self.title = ctk.CTkLabel(self, text=title, font=fonts.body, text_color=TOKENS["label"], anchor="w", height=20)
         self.title.grid(row=0, column=1, sticky="w")
-        self.check_mark = fonts.symbol("check", "✓")
+        self.check_mark = fonts.symbol("check", "\u2713")
         self.check = ctk.CTkLabel(self, text="", font=fonts.check, text_color=TOKENS["secondary"], width=16, height=20)
         self.check.grid(row=0, column=2, padx=(4, 10))
 
         for widget in (self, self.icon, self.title, self.check):
-            widget.bind("<Enter>", self._hover, add="+")
-            widget.bind("<Leave>", self._unhover, add="+")
+            widget.bind("<Enter>", self._enter, add="+")
+            widget.bind("<Leave>", self._leave, add="+")
+            widget.bind("<ButtonPress-1>", self._down, add="+")
             widget.bind("<ButtonRelease-1>", self._click, add="+")
 
-    def _hover(self, _event=None) -> None:
-        self.hovered = True
-        self._paint(self._selection.value)
+    # -- input ----------------------------------------------------------
+    def _enter(self, _event=None) -> None:
+        if self.enabled:
+            self._hover.animate_to(1.0)
 
-    def _unhover(self, _event=None) -> None:
-        self.hovered = False
-        self._paint(self._selection.value)
+    def _leave(self, _event=None) -> None:
+        self._hover.animate_to(0.0)
+
+    def _down(self, _event=None) -> None:
+        if not self.enabled:
+            return
+        self.pressed = True
+        self._press.animate_to(1.0)
+        self._icon_scale.animate_to(self.PRESS_SCALE, response=0.12, damping=1.0)
 
     def _click(self, _event=None) -> None:
+        if self.pressed:
+            self.pressed = False
+            self._press.animate_to(0.0, response=0.2)
+            self._icon_scale.animate_to(1.0, response=0.3, damping=0.6)
         if self.enabled:
             self.command()
+        elif not self.unlocked:
+            # Not open yet: a short shake, and the app says what to do first.
+            self._nudge.animate_to(0.0, velocity=self.NUDGE * 2 * math.pi / self._nudge.response)
+            self.command()
 
-    def _paint(self, amount: float) -> None:
-        """Draw the row ``amount`` of the way from plain (0) to selected (1)."""
-        base = TOKENS["sidebar_hover" if self.hovered and self.enabled else "sidebar"]
-        fill = _mix_pair(base, TOKENS["accent"], amount)
+    # -- drawing --------------------------------------------------------
+    def _paint(self, _value: float = 0.0) -> None:
+        """Colour the row for its hover, press and selection state."""
+        amount = self._selection.value
+        fill = _mix_pair(TOKENS["sidebar"], TOKENS["sidebar_hover"], self._hover.value)
+        fill = _mix_pair(fill, TOKENS["accent"], amount)
+        fill = _mix_pair(fill, TOKENS["label"], 0.1 * self._press.value)
         title = _mix_pair(TOKENS["label" if self.unlocked else "tertiary"], TOKENS["on_accent"], amount)
-        check = _mix_pair(TOKENS["secondary"], TOKENS["on_accent"], amount)
+        check = _mix_pair(fill, _mix_pair(TOKENS["secondary"], TOKENS["on_accent"], amount), self._tick.value)
         if (fill, title, check) == self._painted:
             return
         self._painted = (fill, title, check)
@@ -685,20 +781,52 @@ class SidebarItem(ctk.CTkFrame):
         self.title.configure(text_color=title)
         self.check.configure(text_color=check)
 
+    def _place(self, _value: float = 0.0) -> None:
+        """Position the icon and the check mark."""
+        shift = round(self._nudge.value)
+        slide = max(-4, min(2, round((self._tick.value - 1) * 6)))
+        if (shift, slide) != self._placed:
+            self._placed = (shift, slide)
+            self.icon.grid_configure(padx=(max(0, self._icon_pad + shift), self._icon_pad))
+            self.check.grid_configure(padx=(4 + slide, 10 - slide))
+        self._paint()
+
+    def _draw_icon(self, _value: float = 0.0) -> None:
+        self.icon.set_look(self._icon_from, self._icon_to, self._icon_mix.value, self._icon_scale.value)
+
+    # -- state ----------------------------------------------------------
     def set_state(self, *, enabled: bool, unlocked: bool, selected: bool, done: bool) -> None:
         self.enabled = enabled
-        self.unlocked = unlocked
-        self.icon.set_colour(self.icon_colour if unlocked else "icon_grey")
-        self.check.configure(text=self.check_mark if done else "")
+        if not enabled:
+            self._hover.animate_to(0.0)
+            if self.pressed:
+                self.pressed = False
+                self._press.animate_to(0.0)
+                self._icon_scale.animate_to(1.0)
+        if unlocked != self.unlocked:
+            self.unlocked = unlocked
+            self._icon_from = self._icon_to
+            self._icon_to = self.icon_colour if unlocked else "icon_grey"
+            self._icon_mix.set(0.0)
+            self._icon_mix.animate_to(1.0)
+            if unlocked:
+                # Newly open: a small lift draws the eye to it.
+                self._icon_scale.animate_to(1.0, velocity=1.8, response=0.36, damping=0.5)
+        if done != self.done:
+            self.done = done
+            self.check.configure(text=self.check_mark if done else "")
+            self._tick.set(0.0)
+            if done:
+                self._tick.animate_to(1.0)
         if selected != self.selected:
             self.selected = selected
             self._selection.animate_to(1.0 if selected else 0.0)
-        else:
-            self._paint(self._selection.value)
+        self._paint()
 
     def settle(self) -> None:
-        """Finish any selection fade at once."""
-        self._selection.set(1.0 if self.selected else 0.0)
+        """Finish every animation at once."""
+        for spring in self._springs:
+            spring.set(spring.target)
 
 
 def _colour_pair(value) -> tuple[str, str]:
