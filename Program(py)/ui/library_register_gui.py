@@ -277,9 +277,12 @@ def _motion_allowed() -> bool:
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
+ZOOMS = {"Larger Text": 1.25, "Default": 1.0, "More Space": 0.9}  # choice: size of everything
 APPEARANCES = {"Auto": "System", "Light": "Light", "Dark": "Dark"}  # choice: appearance mode
 ANIMATIONS = ("Auto", "On", "Off")
-DEFAULT_SETTINGS = {"appearance": "Auto", "animations": "Auto"}
+DEFAULT_SETTINGS = {"zoom": "Default", "appearance": "Auto", "animations": "Auto"}
+WINDOW_SIZE = (940, 620)
+WINDOW_MIN = (860, 560)
 
 
 def _settings_path() -> Path:
@@ -301,6 +304,8 @@ def load_settings() -> dict[str, str]:
     except (OSError, ValueError):
         return settings
     if isinstance(saved, dict):
+        if saved.get("zoom") in ZOOMS:
+            settings["zoom"] = saved["zoom"]
         if saved.get("appearance") in APPEARANCES:
             settings["appearance"] = saved["appearance"]
         if saved.get("animations") in ANIMATIONS:
@@ -856,8 +861,8 @@ class SidebarItem(ctk.CTkFrame):
         slide = max(-4, min(2, round((self._tick.value - 1) * 6)))
         if (shift, slide) != self._placed:
             self._placed = (shift, slide)
-            self.icon.grid_configure(padx=(max(0, self._icon_pad + shift), self._icon_pad))
-            self.check.grid_configure(padx=(4 + slide, 10 - slide))
+            self.icon.grid(padx=(max(0, self._icon_pad + shift), self._icon_pad))
+            self.check.grid(padx=(4 + slide, 10 - slide))
         self._paint()
 
     def _draw_icon(self, _value: float = 0.0) -> None:
@@ -2066,6 +2071,7 @@ class SettingsSheet:
         self._build_layout(self.content)
 
     def open(self, settings: dict[str, str], anchor: tk.Misc | None = None) -> None:
+        self.zoom.set(settings["zoom"])
         self.appearance.set(settings["appearance"])
         self.animations.set(settings["animations"])
         self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.done, content=self.content)
@@ -2078,7 +2084,7 @@ class SettingsSheet:
     def done(self) -> None:
         if self.sheet is None or self.sheet.closing:
             return
-        chosen = {"appearance": self.appearance.get(), "animations": self.animations.get()}
+        chosen = {"zoom": self.zoom.get(), "appearance": self.appearance.get(), "animations": self.animations.get()}
 
         def apply() -> None:
             self.on_closed()
@@ -2099,7 +2105,7 @@ class SettingsSheet:
             cell,
             values=list(values),
             font=self.fonts.callout,
-            width=216,
+            width=246,
             height=24,
             dynamic_resizing=False,
             corner_radius=CONTROL_CORNER,
@@ -2132,8 +2138,9 @@ class SettingsSheet:
         form = Box(body, fill=TOKENS["sheet_box"], border=TOKENS["sheet_box_border"])
         form.grid(row=2, column=0, padx=20, sticky="ew")
         form.body.grid_columnconfigure(0, weight=1)
-        self.appearance = self._choice(form.body, 0, "Appearance", tuple(APPEARANCES), True)
-        self.animations = self._choice(form.body, 2, "Animations", ANIMATIONS, False)
+        self.zoom = self._choice(form.body, 0, "Display", tuple(ZOOMS), True)
+        self.appearance = self._choice(form.body, 2, "Appearance", tuple(APPEARANCES), True)
+        self.animations = self._choice(form.body, 4, "Animations", ANIMATIONS, False)
 
         ctk.CTkLabel(
             body,
@@ -2171,13 +2178,18 @@ class LibraryRegisterApp(ctk.CTk):
         super().__init__()
 
         self.settings = load_settings()
+        self._base_scaling = ctk.ScalingTracker.widget_scaling
+        self._zoom = ZOOMS[self.settings["zoom"]]
+        if self._zoom != 1.0:
+            self._scale_widgets(self._base_scaling * self._zoom)
         ctk.set_appearance_mode(APPEARANCES[self.settings["appearance"]])
         ctk.set_default_color_theme("blue")
         Spring.enabled = _animations_on(self.settings["animations"])
 
         self.title("Library register")
-        self.geometry("940x620")
-        self.minsize(860, 560)
+        width, height = self._window_size(WINDOW_SIZE)
+        self.geometry(f"{width}x{height}")
+        self.minsize(*self._window_size(WINDOW_MIN))
         self.configure(fg_color=TOKENS["content"])
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -2185,7 +2197,7 @@ class LibraryRegisterApp(ctk.CTk):
         self._building = True
         self._close_requested = False
         window_scaling = ctk.ScalingTracker.get_window_scaling(self)
-        self._launch: LaunchScreen | None = LaunchScreen(self, round(940 * window_scaling), round(620 * window_scaling))
+        self._launch: LaunchScreen | None = LaunchScreen(self, round(width * window_scaling), round(height * window_scaling))
         self._launch_fade: FadeIn | None = None
         self._launch_reveal = Spring(self, self._show_launch_fade, response=0.5, damping=1.0, precision=0.002)
         self._launch.pump()
@@ -2433,14 +2445,19 @@ class LibraryRegisterApp(ctk.CTk):
             folder=RECORD_DIR,
             primary=("New Report…", self.open_report_popup),
         )
-        # Same header height on every page.
+        self._even_headers()
+
+        self._launch_pump()
+        self._build_status(holder)
+
+    def _even_headers(self) -> None:
+        """Same header height on every page."""
+        for label in self._descriptions:
+            label.configure(height=1)
         self.update_idletasks()
         tallest = max(label.winfo_reqheight() for label in self._descriptions)
         for label in self._descriptions:
             label.configure(height=math.ceil(tallest / ctk.ScalingTracker.get_widget_scaling(self)))
-
-        self._launch_pump()
-        self._build_status(holder)
 
     def _build_page(
         self,
@@ -2956,6 +2973,53 @@ class LibraryRegisterApp(ctk.CTk):
             self.set_status("Settings could not be saved. They apply until the app is closed.", level="warning")
         Spring.enabled = _animations_on(self.settings["animations"])
         ctk.set_appearance_mode(APPEARANCES[self.settings["appearance"]])
+        self._set_zoom(ZOOMS[self.settings["zoom"]])
+
+    def _window_size(self, size: tuple[float, float], zoom: float | None = None) -> tuple[int, int]:
+        """``size`` times ``zoom`` (the current zoom if None), kept within the screen."""
+        zoom = self._zoom if zoom is None else zoom
+        window_scaling = ctk.ScalingTracker.get_window_scaling(self)
+        room = ((self.winfo_screenwidth() - 40) / window_scaling, (self.winfo_screenheight() - 80) / window_scaling)
+        return tuple(round(min(value * zoom, limit)) for value, limit in zip(size, room))
+
+    def _scale_widgets(self, scaling: float) -> None:
+        """Scale every widget by ``scaling``; the window keeps its size."""
+        tracker = ctk.ScalingTracker
+        tracker.widget_scaling = max(scaling, 0.4)
+        for window, callbacks in list(tracker.window_widgets_dict.items()):
+            dpi = 1.0 if tracker.deactivate_automatic_dpi_awareness else tracker.window_dpi_scaling_dict[window]
+            new = (dpi * tracker.widget_scaling, dpi * tracker.window_scaling)
+            for callback in list(callbacks):
+                if getattr(callback, "__self__", None) is window:
+                    super(ctk.CTk, window)._set_scaling(*new)
+                else:
+                    callback(*new)
+
+    def _maximized(self) -> bool:
+        try:
+            if self.state() == "zoomed":
+                return True
+            return bool(int(self.attributes("-zoomed")))
+        except (tk.TclError, ValueError):
+            return False
+
+    def _set_zoom(self, zoom: float) -> None:
+        """Make everything ``zoom`` times its usual size."""
+        if zoom == self._zoom:
+            return
+        ratio = zoom / self._zoom
+        self._zoom = zoom
+        maximized = self._maximized()
+        window_scaling = ctk.ScalingTracker.get_window_scaling(self)
+        width, height = self.winfo_width() / window_scaling, self.winfo_height() / window_scaling
+        self.minsize(*self._window_size(WINDOW_MIN))
+        self._scale_widgets(self._base_scaling * zoom)
+        if not self.is_busy:
+            self.progress_bar.grid_remove()  # rescaling puts it back
+        self._even_headers()
+        if not maximized:
+            width, height = self._window_size((width * ratio, height * ratio), zoom=1.0)
+            self.geometry(f"{width}x{height}")
 
     def _create_report(self, start_date: date, end_date: date, output_path: Path) -> None:
         self._set_busy(True)
