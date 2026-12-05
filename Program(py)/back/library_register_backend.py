@@ -952,11 +952,15 @@ class DeviceProtocol:
                 f"Invalid file size in transfer header: {header!r}"
             ) from exc
 
-        if size != expected_size or size < 0:
+        if size < 0:
             raise RuntimeError(
-                f"File size changed during transfer for {filename}; "
-                "retry the sync."
+                f"Invalid file size in transfer header: {header!r}"
             )
+
+        # The ESP32 handles one command at a time, so the size in the DATA
+        # header is authoritative. It may legitimately differ from the LIST
+        # size if a card was scanned between LIST and GET; expected_size is
+        # only a hint and is not enforced.
 
         received = bytearray()
         deadline = time.monotonic() + max(15.0, size / 2500.0)
