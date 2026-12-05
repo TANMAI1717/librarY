@@ -1,8 +1,9 @@
 """Developer build of the Library Register window.
 
 All three steps are open from the start, so Make Excel files and Make a
-report can be used without syncing from the reader. Put day files
-(DD_MM_YYYY.csv) in the raw CSV folder shown on the Sync visits page first.
+report can be used without syncing from the reader. Day files are read from
+sample_visits/, which holds two weeks of made-up visits; run
+sample_visits/make_sample_visits.py to date them up to today.
 
 Run with: py library_register_guiDEV.py
 """
@@ -10,8 +11,12 @@ Run with: py library_register_guiDEV.py
 from __future__ import annotations
 
 from contextlib import contextmanager
+from pathlib import Path
 
 import library_register_gui as gui
+import library_register_backend as backend  # importable once the GUI module has loaded
+
+SAMPLE_DIR = Path(__file__).resolve().parent / "sample_visits"
 
 
 class DevLibraryRegisterApp(gui.LibraryRegisterApp):
@@ -47,6 +52,7 @@ class DevLibraryRegisterApp(gui.LibraryRegisterApp):
                 selected=step == self.current_step,
                 done=done[step],
             )
+        self._refresh_visits_item()
 
     def convert_files(self) -> None:
         with self._steps_open():
@@ -58,6 +64,7 @@ class DevLibraryRegisterApp(gui.LibraryRegisterApp):
 
 
 def main() -> None:
+    gui.RAW_DIR = backend.RAW_DIR = SAMPLE_DIR
     gui._load_bundled_fonts()
     app = DevLibraryRegisterApp()
     app.mainloop()
