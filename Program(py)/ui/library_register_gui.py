@@ -3,15 +3,27 @@
 Keep this file focused on widgets, callbacks, and user interaction.
 Business logic and file/serial operations are imported from the backend module.
 Run with: py library_register_gui.py
+
+Layout: a grey sidebar with small coloured icon
+squares and an accent-coloured selection; a content pane with a header card,
+white bordered form boxes, regular-size push buttons with the blue default
+button on the right, and a sheet that drops over the dimmed window for the
+report form. Motion uses damped springs and follows the system's
+"Animation effects" setting.
+
+Pillow (pip install pillow) is optional. With it the sheet dims a capture of
+the window and casts a soft shadow; without it the backdrop is a flat tint.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
+import tkinter as tk
 from datetime import date
 from pathlib import Path
 from typing import Callable
@@ -19,6 +31,11 @@ from typing import Callable
 import customtkinter as ctk
 import serial
 from serial.tools import list_ports
+
+try:  # Optional, see the module docstring.
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageGrab, ImageTk
+except ImportError:
+    Image = None
 
 # The backend lives in ../back; make it importable regardless of the working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "back"))
@@ -37,36 +54,46 @@ from library_register_backend import (
 )
 
 # ---------------------------------------------------------------------------
-# Design System Tokens (Light, Dark) — WCAG >= 4.5:1 text contrast
+# Colour tokens (light, dark). Text colours meet WCAG AA on their fills.
 # ---------------------------------------------------------------------------
 TOKENS: dict[str, tuple[str, str]] = {
-    "bg_app": ("#F4F6F9", "#0F172A"),
-    "bg_surface": ("#FFFFFF", "#1E293B"),
-    "bg_subtle": ("#F8FAFC", "#162032"),
-    "bg_input": ("#FFFFFF", "#0F172A"),
-    "border": ("#CBD5E1", "#334155"),
-    "border_focus": ("#1D4ED8", "#60A5FA"),
-    "text_primary": ("#0F172A", "#F8FAFC"),
-    "text_secondary": ("#475569", "#CBD5E1"),
-    "text_muted": ("#64748B", "#94A3B8"),
-    "primary": ("#1D4ED8", "#3B82F6"),
-    "primary_hover": ("#1E40AF", "#2563EB"),
-    "primary_text": ("#FFFFFF", "#FFFFFF"),
-    "secondary_bg": ("#E2E8F0", "#334155"),
-    "secondary_hover": ("#CBD5E1", "#475569"),
-    "secondary_text": ("#0F172A", "#F8FAFC"),
-    "success_bg": ("#DCFCE7", "#14532D"),
-    "success_text": ("#166534", "#86EFAC"),
-    "success_border": ("#86EFAC", "#22C55E"),
-    "warning_bg": ("#FEF3C7", "#78350F"),
-    "warning_text": ("#92400E", "#FDE68A"),
-    "warning_border": ("#FCD34D", "#F59E0B"),
-    "error_bg": ("#FEE2E2", "#7F1D1D"),
-    "error_text": ("#991B1B", "#FCA5A5"),
-    "error_border": ("#FCA5A5", "#EF4444"),
-    "info_bg": ("#DBEAFE", "#1E3A8A"),
-    "info_text": ("#1E40AF", "#BFDBFE"),
-    "info_border": ("#93C5FD", "#3B82F6"),
+    "sidebar": ("#E9E9EB", "#2A2A2C"),
+    "sidebar_hover": ("#DCDCDF", "#3A3A3C"),
+    "content": ("#F6F6F6", "#1E1E1E"),
+    "box": ("#FFFFFF", "#282828"),
+    "box_border": ("#E0E0E2", "#3A3A3C"),
+    "separator": ("#E5E5E7", "#3A3A3C"),
+    "label": ("#1D1D1F", "#F5F5F7"),
+    "secondary": ("#6E6E73", "#A1A1A6"),
+    "tertiary": ("#AEAEB2", "#636366"),
+    "accent": ("#0071E3", "#0A6FE0"),          # selection + default button
+    "accent_pressed": ("#0062C4", "#0060C8"),
+    "on_accent": ("#FFFFFF", "#FFFFFF"),
+    "push": ("#FFFFFF", "#3A3A3C"),            # regular push button
+    "push_hover": ("#F2F2F4", "#454547"),
+    "push_border": ("#C8C8CC", "#4A4A4E"),
+    "field_border": ("#C8C8CC", "#4A4A4E"),
+    "focus": ("#0071E3", "#0A84FF"),
+    "sheet": ("#F6F6F6", "#2C2C2E"),
+    "sheet_box": ("#FFFFFF", "#353537"),
+    "sheet_box_border": ("#E0E0E2", "#46464A"),
+    "sheet_field": ("#FFFFFF", "#2C2C2E"),
+    "green": ("#248A3D", "#30D158"),
+    "orange": ("#C93400", "#FF9F0A"),
+    "red": ("#D70015", "#FF453A"),
+    # Decorative icon squares (white digit on top).
+    "icon_blue": ("#007AFF", "#0A84FF"),
+    "icon_green": ("#34C759", "#30D158"),
+    "icon_orange": ("#FF9500", "#FF9F0A"),
+    "icon_grey": ("#AEAEB2", "#636366"),
+}
+
+STATUS_DOT = {
+    "info": "accent",
+    "working": "accent",
+    "success": "green",
+    "warning": "orange",
+    "error": "red",
 }
 
 WINDOWS_RESERVED_NAMES = {
@@ -78,21 +105,54 @@ WINDOWS_RESERVED_NAMES = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 
+# UI font: Inter (SIL OFL, see fonts/OFL-Inter.txt), bundled in fonts/.
+FONT_DIR = Path(__file__).resolve().parent / "fonts"
+UI_FAMILY = "Inter"
+SEMIBOLD_FAMILY = "Inter SemiBold"
 
-def _ui_font_family() -> str:
-    if sys.platform.startswith("win"):
-        return "Segoe UI"
+# Icon font, built by fonts/make_symbols.py with only the icons below.
+SYMBOL_FAMILY = "Material Symbols Rounded Filled"
+SYMBOLS = {
+    "sync": "\ue627",
+    "table": "\uf191",
+    "bar_chart": "\ue26b",
+    "check": "\ue668",
+}
+
+BOX_CORNER = 10
+CONTROL_CORNER = 6
+CONTENT_WIDTH = 600
+
+
+def _load_bundled_fonts() -> None:
+    for font_file in sorted(FONT_DIR.glob("*.ttf")):
+        try:
+            ctk.FontManager.load_font(str(font_file))
+        except Exception:
+            pass
+
+
+def _families() -> set[str]:
+    import tkinter.font
+
+    return set(tkinter.font.families())
+
+
+def _ui_family() -> str:
     if sys.platform == "darwin":
-        return "SF Pro Display"
-    return "DejaVu Sans"
+        return "SF Pro Text"
+    if UI_FAMILY in _families():
+        return UI_FAMILY
+    return "Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans"
 
 
-def _mono_font_family() -> str:
-    if sys.platform.startswith("win"):
-        return "Consolas"
-    if sys.platform == "darwin":
-        return "Menlo"
-    return "DejaVu Sans Mono"
+def _font(size: int, weight: str = "normal") -> ctk.CTkFont:
+    family = _ui_family()
+    if weight == "semibold":
+        if family == UI_FAMILY and SEMIBOLD_FAMILY in _families():
+            return ctk.CTkFont(family=SEMIBOLD_FAMILY, size=size)
+        return ctk.CTkFont(family=family, size=size, weight="bold")
+    return ctk.CTkFont(family=family, size=size, weight=weight)
 
 
 def _open_directory(path: Path) -> None:
@@ -107,218 +167,722 @@ def _open_directory(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(target)])
 
 
-class ReportDialog(ctk.CTkToplevel):
-    """Modal dialog for date-range selection and report filename validation."""
+def _is_dark() -> bool:
+    return str(ctk.get_appearance_mode()).lower() == "dark"
+
+
+def _pick(pair: tuple[str, str]) -> str:
+    """The colour of a (light, dark) pair for the current appearance."""
+    return pair[1 if _is_dark() else 0]
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    colour = colour.lstrip("#")
+    return int(colour[0:2], 16), int(colour[2:4], 16), int(colour[4:6], 16)
+
+
+def _mix(a: str, b: str, t: float) -> str:
+    """Blend two hex colours; t is clamped to 0..1 so springs may overshoot."""
+    t = min(max(t, 0.0), 1.0)
+    return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(_rgb(a), _rgb(b)))
+
+
+def _mix_pair(a: tuple[str, str], b: tuple[str, str], t: float) -> tuple[str, str]:
+    return _mix(a[0], b[0], t), _mix(a[1], b[1], t)
+
+
+# ---------------------------------------------------------------------------
+# Motion
+# ---------------------------------------------------------------------------
+def _motion_allowed() -> bool:
+    """False when the system asks for less motion, or LIBRARY_REGISTER_NO_ANIMATION=1.
+
+    Windows: Settings > Accessibility > Visual effects > Animation effects.
+    """
+    if os.environ.get("LIBRARY_REGISTER_NO_ANIMATION", "") not in ("", "0"):
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            import ctypes
+
+            SPI_GETCLIENTAREAANIMATION = 0x1042
+            enabled = ctypes.c_int(1)
+            if ctypes.windll.user32.SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0
+            ):
+                return bool(enabled.value)
+        elif sys.platform == "darwin":
+            result = subprocess.run(
+                ["defaults", "read", "com.apple.universalaccess", "reduceMotion"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+            )
+            return result.stdout.strip() != "1"
+    except Exception:
+        pass
+    return True
+
+
+class Spring:
+    """Moves one number to a target like a damped spring, a frame at a time.
+
+    ``response`` is roughly the seconds per oscillation and ``damping`` the
+    damping ratio: 1 settles without overshoot, lower values bounce. A new
+    target keeps the current velocity, so interrupted motion stays smooth.
+    When motion is off, values jump straight to their target.
+    """
+
+    enabled = True
+    FRAME_MS = 16
+    STEP = 1 / 240
 
     def __init__(
         self,
-        master: LibraryRegisterApp,
+        widget: tk.Misc,
+        on_update: Callable[[float], None],
+        *,
+        value: float = 0.0,
+        response: float = 0.35,
+        damping: float = 0.85,
+        precision: float = 0.001,
+    ) -> None:
+        self.widget = widget
+        self.on_update = on_update
+        self.value = self.target = value
+        self.velocity = 0.0
+        self.precision = precision
+        self.response = response
+        self.damping = damping
+        self._job: str | None = None
+        self._generation = 0  # bumped by cancel() so a running frame knows to stop
+        self._last = 0.0
+        self._on_done: Callable[[], None] | None = None
+
+    def set(self, value: float) -> None:
+        """Jump to ``value`` without animating."""
+        self.cancel()
+        self.value = self.target = value
+        self.velocity = 0.0
+        self.on_update(value)
+
+    def animate_to(
+        self,
+        target: float,
+        *,
+        velocity: float | None = None,
+        response: float | None = None,
+        damping: float | None = None,
+        on_done: Callable[[], None] | None = None,
+    ) -> None:
+        self.target = target
+        self._on_done = on_done
+        if response is not None:
+            self.response = response
+        if damping is not None:
+            self.damping = damping
+        if velocity is not None:
+            self.velocity = velocity
+        if not Spring.enabled:
+            self.set(target)
+            self._finish()
+            return
+        if self._job is None:
+            self._last = time.perf_counter()
+            self._schedule()
+
+    @property
+    def running(self) -> bool:
+        return self._job is not None
+
+    def cancel(self) -> None:
+        self._generation += 1
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except (tk.TclError, RuntimeError):
+                pass
+            self._job = None
+
+    def _schedule(self) -> None:
+        try:
+            self._job = self.widget.after(self.FRAME_MS, self._tick)
+        except (tk.TclError, RuntimeError):
+            self._job = None
+
+    def _tick(self) -> None:
+        self._job = None
+        now = time.perf_counter()
+        elapsed = min(now - self._last, 1 / 20)  # after a stall, slow down rather than jump
+        self._last = now
+
+        omega = 2 * math.pi / self.response
+        stiffness, friction = omega * omega, 2 * self.damping * omega
+        steps = max(1, round(elapsed / self.STEP))
+        h = elapsed / steps
+        for _ in range(steps):
+            force = -stiffness * (self.value - self.target) - friction * self.velocity
+            self.velocity += force * h
+            self.value += self.velocity * h
+
+        settled = abs(self.value - self.target) < self.precision and abs(self.velocity) < self.precision * 10
+        if settled:
+            self.value, self.velocity = self.target, 0.0
+        generation = self._generation
+        try:
+            self.on_update(self.value)
+        except tk.TclError:
+            return  # the widget is gone
+        if generation != self._generation:
+            return  # cancelled or reset from inside on_update
+        if settled:
+            self._finish()
+        else:
+            self._schedule()
+
+    def _finish(self) -> None:
+        callback, self._on_done = self._on_done, None
+        if callback is not None:
+            callback()
+
+
+# ---------------------------------------------------------------------------
+# Building blocks
+# ---------------------------------------------------------------------------
+class Fonts:
+    """Text styles: body 13, callout 12, footnote 11."""
+
+    def __init__(self) -> None:
+        self.window_title = _font(15, "semibold")
+        self.pane_title = _font(17, "bold")
+        self.headline = _font(13, "semibold")
+        self.body = _font(13)
+        self.callout = _font(12)
+        self.footnote = _font(11)
+        # Icons come from the symbol font; without it, steps show their number.
+        self.has_symbols = SYMBOL_FAMILY in _families()
+        if self.has_symbols:
+            self.icon_small = ctk.CTkFont(family=SYMBOL_FAMILY, size=15)
+            self.icon_large = ctk.CTkFont(family=SYMBOL_FAMILY, size=32)
+            self.check = ctk.CTkFont(family=SYMBOL_FAMILY, size=16)
+        else:
+            self.icon_small = _font(11, "bold")
+            self.icon_large = _font(20, "bold")
+            self.check = self.body
+
+    def symbol(self, name: str, fallback: str) -> str:
+        return SYMBOLS[name] if self.has_symbols else fallback
+
+
+class Hairline(tk.Frame):
+    """A 1 px separator. CTkFrame does not draw at 1 px, so use a Tk frame
+    and recolour it when the appearance mode changes."""
+
+    def __init__(self, parent, colour: tuple[str, str] = TOKENS["separator"]) -> None:
+        super().__init__(parent, height=1, width=1, bd=0, highlightthickness=0)
+        self._colour = colour
+        self._apply(ctk.get_appearance_mode())
+        ctk.AppearanceModeTracker.add(self._apply, self)
+        self.bind("<Destroy>", lambda _e: ctk.AppearanceModeTracker.remove(self._apply), add="+")
+
+    def _apply(self, mode: str) -> None:
+        try:
+            self.configure(bg=self._colour[1 if str(mode).lower() == "dark" else 0])
+        except tk.TclError:
+            pass
+
+
+class Box(ctk.CTkFrame):
+    """White bordered form box. Rows go in ``.body``, inset so the corners show."""
+
+    def __init__(
+        self,
+        parent,
+        fill: tuple[str, str] = TOKENS["box"],
+        border: tuple[str, str] = TOKENS["box_border"],
+    ) -> None:
+        super().__init__(
+            parent,
+            fg_color=fill,
+            border_color=border,
+            border_width=1,
+            corner_radius=BOX_CORNER,
+        )
+        self.grid_columnconfigure(0, weight=1)
+        self.body = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self.body.grid(row=0, column=0, padx=4, pady=4, sticky="ew")
+        self.body.grid_columnconfigure(0, weight=1)
+
+
+def icon_square(parent, fonts_: ctk.CTkFont, text: str, colour: str, size: int, radius: int) -> ctk.CTkLabel:
+    return ctk.CTkLabel(
+        parent,
+        text=text,
+        font=fonts_,
+        width=size,
+        height=size,
+        corner_radius=radius,
+        fg_color=TOKENS[colour],
+        text_color=TOKENS["on_accent"],
+    )
+
+
+def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = False, width: int = 0) -> ctk.CTkButton:
+    """A push button: grey bordered, or blue when it is the default."""
+    if default:
+        return ctk.CTkButton(
+            parent,
+            text=text,
+            command=command,
+            font=fonts.headline,
+            height=28,
+            width=width or 120,
+            corner_radius=CONTROL_CORNER,
+            fg_color=TOKENS["accent"],
+            hover_color=TOKENS["accent_pressed"],
+            text_color=TOKENS["on_accent"],
+            text_color_disabled=TOKENS["on_accent"],
+        )
+    return ctk.CTkButton(
+        parent,
+        text=text,
+        command=command,
+        font=fonts.body,
+        height=28,
+        width=width or 110,
+        corner_radius=CONTROL_CORNER,
+        border_width=1,
+        border_color=TOKENS["push_border"],
+        fg_color=TOKENS["push"],
+        hover_color=TOKENS["push_hover"],
+        text_color=TOKENS["label"],
+        text_color_disabled=TOKENS["tertiary"],
+    )
+
+
+class SidebarItem(ctk.CTkFrame):
+    """A sidebar row: small icon square, title, trailing check when done.
+
+    The selection fill fades in and out on a spring rather than snapping.
+    """
+
+    def __init__(self, parent, fonts: Fonts, title: str, icon_text: str, icon_colour: str, command) -> None:
+        super().__init__(parent, fg_color=TOKENS["sidebar"], corner_radius=CONTROL_CORNER, height=32)
+        self.command = command
+        self.icon_colour = icon_colour
+        self.enabled = True
+        self.unlocked = True
+        self.selected = False
+        self.hovered = False
+        self._painted: tuple | None = None
+        self._selection = Spring(self, self._paint, response=0.26, damping=1.0, precision=0.004)
+        self.grid_columnconfigure(1, weight=1)
+
+        self.icon = icon_square(self, fonts.icon_small, icon_text, icon_colour, 20, 5)
+        self.icon.grid(row=0, column=0, padx=(8, 8), pady=6)
+        self.title = ctk.CTkLabel(self, text=title, font=fonts.body, text_color=TOKENS["label"], anchor="w", height=20)
+        self.title.grid(row=0, column=1, sticky="w")
+        self.check_mark = fonts.symbol("check", "✓")
+        self.check = ctk.CTkLabel(self, text="", font=fonts.check, text_color=TOKENS["secondary"], width=16, height=20)
+        self.check.grid(row=0, column=2, padx=(4, 10))
+
+        for widget in (self, self.icon, self.title, self.check):
+            widget.bind("<Enter>", self._hover, add="+")
+            widget.bind("<Leave>", self._unhover, add="+")
+            widget.bind("<ButtonRelease-1>", self._click, add="+")
+
+    def _hover(self, _event=None) -> None:
+        self.hovered = True
+        self._paint(self._selection.value)
+
+    def _unhover(self, _event=None) -> None:
+        self.hovered = False
+        self._paint(self._selection.value)
+
+    def _click(self, _event=None) -> None:
+        if self.enabled:
+            self.command()
+
+    def _paint(self, amount: float) -> None:
+        """Draw the row ``amount`` of the way from plain (0) to selected (1)."""
+        base = TOKENS["sidebar_hover" if self.hovered and self.enabled else "sidebar"]
+        fill = _mix_pair(base, TOKENS["accent"], amount)
+        title = _mix_pair(TOKENS["label" if self.unlocked else "tertiary"], TOKENS["on_accent"], amount)
+        check = _mix_pair(TOKENS["secondary"], TOKENS["on_accent"], amount)
+        if (fill, title, check) == self._painted:
+            return
+        self._painted = (fill, title, check)
+        self.configure(fg_color=fill)
+        self.title.configure(text_color=title)
+        self.check.configure(text_color=check)
+
+    def set_state(self, *, enabled: bool, unlocked: bool, selected: bool, done: bool) -> None:
+        self.enabled = enabled
+        self.unlocked = unlocked
+        self.icon.configure(fg_color=TOKENS[self.icon_colour if unlocked else "icon_grey"])
+        self.check.configure(text=self.check_mark if done else "")
+        if selected != self.selected:
+            self.selected = selected
+            self._selection.animate_to(1.0 if selected else 0.0)
+        else:
+            self._paint(self._selection.value)
+
+    def settle(self) -> None:
+        """Finish any selection fade at once."""
+        self._selection.set(1.0 if self.selected else 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Sheet
+# ---------------------------------------------------------------------------
+class Sheet:
+    """A modal sheet drawn inside the window.
+
+    The window is captured and covered by a canvas that shows the capture.
+    The capture dims while the sheet drops in from the top edge on a spring;
+    the sheet has a hairline outline and a soft shadow. Build the form in
+    ``.content``, then call ``present``. Escape cancels, Return confirms.
+    """
+
+    WIDTH = 440  # content width, logical px
+    INSET = 6  # gap between the sheet edge and the content, logical px
+    RADIUS = 12
+    MARGIN = 40  # room around the sheet for its shadow, logical px
+    DIM_STEPS = 10
+
+    def __init__(self, app: ctk.CTk, *, on_cancel: Callable[[], None], on_confirm: Callable[[], None]) -> None:
+        self.app = app
+        self.on_cancel = on_cancel
+        self.on_confirm = on_confirm
+        self.closing = False
+        self.presented = False
+        self.dark = _is_dark()
+        self.scale = ctk.ScalingTracker.get_widget_scaling(app)
+        self.dim_amount = 0.42 if self.dark else 0.26
+
+        app.update_idletasks()
+        self.width = max(app.winfo_width(), 1)
+        self.height = max(app.winfo_height(), 1)
+        self.capture = self._capture()
+        self._dim_images: dict[int, object] = {}
+        self._dim_step = -1
+        self._drawn_at = (0, 0)
+        self.offset_x = 0.0
+
+        content_colour = _pick(TOKENS["content"])
+        self.canvas = tk.Canvas(
+            app,
+            width=self.width,
+            height=self.height,
+            bd=0,
+            highlightthickness=0,
+            bg=_mix(content_colour, "#000000", self.dim_amount) if self.capture else content_colour,
+        )
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        tk.Misc.tkraise(self.canvas)  # Canvas.lift() raises canvas items, not the widget
+        self.backdrop_item = self.canvas.create_image(0, 0, anchor="nw")
+        self._set_dim(0.0)
+
+        self.content = ctk.CTkFrame(self.canvas, fg_color=TOKENS["sheet"], corner_radius=0)
+        self.content.grid_columnconfigure(0, weight=1)
+        self.content_item = self.canvas.create_window(
+            0, -10000, anchor="nw", window=self.content, width=self._px(self.WIDTH)
+        )
+
+        self.drop = Spring(self.canvas, self._on_drop, response=0.44, damping=0.76)
+        self.shaker = Spring(self.canvas, self._on_shake, response=0.16, damping=0.22, precision=0.3)
+
+    # -- geometry -------------------------------------------------------
+    def _px(self, logical: float) -> int:
+        return round(logical * self.scale)
+
+    def _capture(self):
+        """A picture of the window as it is now, or None to use a flat tint."""
+        if Image is None or sys.platform == "darwin":  # capture there needs screen-recording permission
+            return None
+        try:
+            x, y = self.app.winfo_rootx(), self.app.winfo_rooty()
+            shot = ImageGrab.grab(
+                bbox=(x, y, x + self.width, y + self.height),
+                all_screens=sys.platform.startswith("win"),
+            ).convert("RGB")
+        except Exception:
+            return None
+        if shot.size != (self.width, self.height):
+            shot = shot.resize((self.width, self.height))
+        # If something else was captured (a window on top, a blank screen),
+        # the sidebar will not be where it should be: fall back to the tint.
+        probe = shot.getpixel((self._px(5), self.height // 2))
+        if max(abs(a - b) for a, b in zip(probe, _rgb(_pick(TOKENS["sidebar"])))) > 16:
+            return None
+        return shot
+
+    def _layout(self) -> None:
+        self.rest_x = (self.width - self.body_w) // 2
+        self.rest_y = max(self._px(24), round((self.height - self.body_h) * 0.3))
+        self.hidden_y = -(self.body_h + self.margin)
+
+    def _paint(self) -> None:
+        progress = self.drop.value
+        x = self.rest_x + round(self.offset_x)
+        y = round(self.hidden_y + (self.rest_y - self.hidden_y) * progress)
+        self.canvas.move("sheet", x - self._drawn_at[0], y - self._drawn_at[1])
+        self._drawn_at = (x, y)
+        inset = self._px(self.INSET)
+        self.canvas.coords(self.content_item, x + inset, y + inset)
+        self._set_dim(progress)
+
+    def _set_dim(self, progress: float) -> None:
+        step = round(min(max(progress, 0.0), 1.0) * self.DIM_STEPS)
+        if step == self._dim_step:
+            return
+        self._dim_step = step
+        amount = self.dim_amount * step / self.DIM_STEPS
+        if self.capture is None:
+            self.canvas.configure(bg=_mix(_pick(TOKENS["content"]), "#000000", amount))
+            return
+        image = self._dim_images.get(step)
+        if image is None:
+            lut = [round(v * (1 - amount)) for v in range(256)] * 3
+            image = ImageTk.PhotoImage(self.capture.point(lut), master=self.canvas)
+            self._dim_images[step] = image
+        self.canvas.itemconfigure(self.backdrop_item, image=image)
+
+    # -- drawing --------------------------------------------------------
+    def _draw_sheet(self) -> None:
+        """Draw the sheet's shadow, outline and fill at (0, 0), tagged "sheet"."""
+        w, h, m = self.body_w, self.body_h, self.margin
+        radius = self._px(self.RADIUS)
+        fill = _pick(TOKENS["sheet"])
+
+        if Image is None:
+            # Flat fallback: stepped shadow and a smoothed polygon outline.
+            backdrop = _mix(_pick(TOKENS["content"]), "#000000", self.dim_amount)
+            drop = self._px(6)
+            for grow, strength in ((self._px(8), 0.05), (self._px(4), 0.09), (self._px(1), 0.16)):
+                self._round_rect(-grow, drop - grow, w + grow, h + drop + grow, radius + grow,
+                                 fill=_mix(backdrop, "#000000", strength))
+            self._round_rect(0, 0, w, h, radius, fill=fill,
+                             outline=_mix(backdrop, "#000000", 0.45 if self.dark else 0.18))
+            return
+
+        shadow = Image.new("L", (w + 2 * m, h + 2 * m), 0)
+        layers = ((12, 18, 0.55), (1, 1.5, 0.35)) if self.dark else ((12, 16, 0.24), (1, 1.5, 0.12))
+        for drop, blur, strength in layers:
+            layer = Image.new("L", shadow.size, 0)
+            ImageDraw.Draw(layer).rounded_rectangle(
+                (m, m + self._px(drop), m + w - 1, m + h - 1 + self._px(drop)),
+                radius,
+                fill=round(255 * strength),
+            )
+            shadow = ImageChops.add(shadow, layer.filter(ImageFilter.GaussianBlur(blur * self.scale)))
+        image = Image.new("RGBA", shadow.size, (0, 0, 0, 0))
+        image.putalpha(shadow)
+
+        # The body is drawn 4x large and scaled down so the corners are smooth.
+        # Rings from the edge in: outline, (dark only) a faint inner highlight, fill.
+        k = 4
+        line = max(1, self._px(1)) * k
+        rings = [(0, 0, 0, 190)] if self.dark else [(0, 0, 0, 48)]
+        if self.dark:
+            rings.append((*_rgb(_mix(fill, "#FFFFFF", 0.14)), 255))
+        rings.append((*_rgb(fill), 255))
+        body = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(body)
+        for index, colour in enumerate(rings):
+            inset = index * line
+            draw.rounded_rectangle(
+                (inset, inset, w * k - 1 - inset, h * k - 1 - inset),
+                max(radius * k - inset, 0),
+                fill=colour,
+            )
+        image.alpha_composite(body.resize((w, h), Image.LANCZOS), (m, m))
+
+        self.sheet_image = ImageTk.PhotoImage(image, master=self.canvas)
+        self.canvas.create_image(-m, -m, anchor="nw", image=self.sheet_image, tags="sheet")
+
+    def _round_rect(self, x0: int, y0: int, x1: int, y1: int, r: int, **options) -> None:
+        points = (x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+                  x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0)
+        self.canvas.create_polygon(points, smooth=True, tags="sheet", **options)
+
+    # -- lifecycle ------------------------------------------------------
+    def present(self, focus: tk.Misc | None = None) -> None:
+        self.app.update_idletasks()
+        inset = self._px(self.INSET)
+        self.body_w = self._px(self.WIDTH) + 2 * inset
+        self.body_h = self.content.winfo_reqheight() + 2 * inset
+        self.margin = self._px(self.MARGIN)
+        self._draw_sheet()
+        self._layout()
+        self.presented = True
+
+        # Freeze the window size while the backdrop is a still picture.
+        # tk's own call: CTk's resizable() briefly hides the window on Windows.
+        self._resizable = tuple(bool(v) for v in tk.Wm.wm_resizable(self.app))
+        tk.Wm.wm_resizable(self.app, False, False)
+        for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
+                                 ("<KP_Enter>", self.on_confirm)):
+            self.app.bind(sequence, lambda _e, act=action: None if self.closing else act())
+        self.canvas.bind("<Configure>", self._on_resize)
+
+        self._paint()
+        self.drop.animate_to(1.0)
+        if focus is not None:
+            focus.focus_set()
+
+    def dismiss(self, then: Callable[[], None] | None = None) -> None:
+        """Slide the sheet back up, undim, remove the overlay, then call ``then``."""
+        if self.closing:
+            return
+        self.closing = True
+        self._after_close = then
+        for sequence in ("<Escape>", "<Return>", "<KP_Enter>"):
+            self.app.unbind(sequence)
+        self.shaker.cancel()
+        self.drop.animate_to(0.0, response=0.3, damping=1.0, on_done=self._remove)
+
+    def shake(self) -> None:
+        """Side-to-side shake for input that cannot be accepted."""
+        self.shaker.animate_to(0.0, velocity=self._px(760))
+
+    def _on_drop(self, _value: float) -> None:
+        self._paint()
+        # A critically damped close has a long, invisible tail: stop once it is out of view.
+        if self.closing and self.drop.value < 0.02:
+            self.drop.cancel()
+            self._remove()
+
+    def _on_shake(self, value: float) -> None:
+        self.offset_x = value
+        self._paint()
+
+    def _on_resize(self, event: tk.Event) -> None:
+        if (event.width, event.height) != (self.width, self.height):
+            self.width, self.height = event.width, event.height
+            self._layout()
+            self._paint()
+
+    def _remove(self) -> None:
+        if not self.canvas.winfo_exists():
+            return
+        tk.Wm.wm_resizable(self.app, *self._resizable)
+        self.canvas.destroy()
+        self.app.focus_set()
+        if self._after_close is not None:
+            self._after_close()
+
+
+class ReportSheet:
+    """The report form, shown as a sheet: date range and file name."""
+
+    NOTE = "Dates as YYYY-MM-DD; both days are included. Saved as .xlsx in the reports folder."
+
+    def __init__(
+        self,
+        app: LibraryRegisterApp,
         start_default: str,
         end_default: str,
         on_submit: Callable[[date, date, Path], None],
+        on_closed: Callable[[], None],
     ) -> None:
-        super().__init__(master)
-        self.app = master
+        self.fonts = app.fonts
         self.on_submit = on_submit
+        self.on_closed = on_closed
+        self.sheet = Sheet(app, on_cancel=self.cancel, on_confirm=self._handle_submit)
+        self._build_layout(self.sheet.content, start_default, end_default)
+        self.sheet.present(focus=self.start_entry)
 
-        self.title("Create Date-Range Report")
-        self.geometry("520x460")
-        self.minsize(480, 440)
-        self.resizable(False, False)
-        self.configure(fg_color=TOKENS["bg_app"])
+    def cancel(self) -> None:
+        self.sheet.dismiss(then=self.on_closed)
 
-        # Modal behavior + keyboard accessibility
-        self.transient(master)
-        self.grab_set()
-        self.bind("<Escape>", lambda _e: self.destroy())
-        self.bind("<Return>", lambda _e: self._handle_submit())
-
-        font_family = _ui_font_family()
-        self.font_title = ctk.CTkFont(family=font_family, size=17, weight="bold")
-        self.font_label = ctk.CTkFont(family=font_family, size=13, weight="bold")
-        self.font_body = ctk.CTkFont(family=font_family, size=13)
-        self.font_helper = ctk.CTkFont(family=font_family, size=12)
-
-        self._build_layout(start_default, end_default)
-        self.after(50, self._focus_first_input)
-
-    def _focus_first_input(self) -> None:
-        self.lift()
-        self.start_entry.focus_set()
-
-    def _build_layout(self, start_default: str, end_default: str) -> None:
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(0, weight=1)
-
-        card = ctk.CTkFrame(
-            self,
-            fg_color=TOKENS["bg_surface"],
-            border_color=TOKENS["border"],
-            border_width=1,
-            corner_radius=12,
+    def _field(self, cell, row: int, label: str, var, placeholder: str, width: int, separator: bool) -> ctk.CTkEntry:
+        ctk.CTkLabel(cell, text=label, font=self.fonts.body, text_color=TOKENS["label"], anchor="w").grid(
+            row=row, column=0, padx=(12, 8), pady=8, sticky="w"
         )
-        card.grid(row=0, column=0, padx=20, pady=20, sticky="nsew")
-        card.grid_columnconfigure((0, 1), weight=1)
+        entry = ctk.CTkEntry(
+            cell,
+            textvariable=var,
+            font=self.fonts.body,
+            width=width,
+            height=26,
+            corner_radius=5,
+            border_width=1,
+            border_color=TOKENS["field_border"],
+            fg_color=TOKENS["sheet_field"],
+            text_color=TOKENS["label"],
+            placeholder_text=placeholder,
+            placeholder_text_color=TOKENS["tertiary"],
+        )
+        entry.grid(row=row, column=1, padx=(0, 12), pady=8, sticky="e")
+        entry.bind("<FocusIn>", lambda _e, w=entry: w.configure(border_color=TOKENS["focus"]), add="+")
+        entry.bind("<FocusOut>", lambda _e, w=entry: w.configure(border_color=TOKENS["field_border"]), add="+")
+        if separator:
+            Hairline(cell, TOKENS["sheet_box_border"]).grid(row=row + 1, column=0, columnspan=2, padx=12, sticky="ew")
+        return entry
 
+    def _build_layout(self, body: ctk.CTkFrame, start_default: str, end_default: str) -> None:
+        f = self.fonts
+        ctk.CTkLabel(body, text="New report", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=0, padx=20, pady=(18, 2), sticky="w"
+        )
         ctk.CTkLabel(
-            card,
-            text="Create Statistics Record",
-            font=self.font_title,
-            text_color=TOKENS["text_primary"],
+            body,
+            text="Counts visits per department for the dates you choose.",
+            font=f.callout,
+            text_color=TOKENS["secondary"],
             anchor="w",
-        ).grid(row=0, column=0, columnspan=2, padx=20, pady=(20, 4), sticky="ew")
-
-        ctk.CTkLabel(
-            card,
-            text="Choose the inclusive date range and output filename for the Excel report.",
-            font=self.font_body,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-            wraplength=440,
-            justify="left",
-        ).grid(row=1, column=0, columnspan=2, padx=20, pady=(0, 16), sticky="ew")
-
-        # Start date (visible label + helper)
-        ctk.CTkLabel(
-            card,
-            text="Start Date",
-            font=self.font_label,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=2, column=0, padx=(20, 8), pady=(0, 4), sticky="w")
-
-        ctk.CTkLabel(
-            card,
-            text="End Date",
-            font=self.font_label,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=2, column=1, padx=(8, 20), pady=(0, 4), sticky="w")
+        ).grid(row=1, column=0, padx=20, pady=(0, 12), sticky="w")
 
         self.start_var = ctk.StringVar(value=start_default)
         self.end_var = ctk.StringVar(value=end_default)
         self.name_var = ctk.StringVar(value=f"Library_Statistics_{start_default}_to_{end_default}")
 
-        self.start_entry = ctk.CTkEntry(
-            card,
-            textvariable=self.start_var,
-            height=40,
-            font=self.font_body,
-            fg_color=TOKENS["bg_input"],
-            border_color=TOKENS["border"],
-            text_color=TOKENS["text_primary"],
-            placeholder_text="YYYY-MM-DD",
-        )
-        self.start_entry.grid(row=3, column=0, padx=(20, 8), pady=(0, 4), sticky="ew")
+        form = Box(body, fill=TOKENS["sheet_box"], border=TOKENS["sheet_box_border"])
+        form.grid(row=2, column=0, padx=20, sticky="ew")
+        form.body.grid_columnconfigure(0, weight=1)
+        self.start_entry = self._field(form.body, 0, "From", self.start_var, "YYYY-MM-DD", 140, True)
+        self.end_entry = self._field(form.body, 2, "To", self.end_var, "YYYY-MM-DD", 140, True)
+        self.name_entry = self._field(form.body, 4, "File name", self.name_var, "Report name", 260, False)
 
-        self.end_entry = ctk.CTkEntry(
-            card,
-            textvariable=self.end_var,
-            height=40,
-            font=self.font_body,
-            fg_color=TOKENS["bg_input"],
-            border_color=TOKENS["border"],
-            text_color=TOKENS["text_primary"],
-            placeholder_text="YYYY-MM-DD",
-        )
-        self.end_entry.grid(row=3, column=1, padx=(8, 20), pady=(0, 4), sticky="ew")
-
-        ctk.CTkLabel(
-            card,
-            text="Format: YYYY-MM-DD",
-            font=self.font_helper,
-            text_color=TOKENS["text_muted"],
-            anchor="w",
-        ).grid(row=4, column=0, columnspan=2, padx=20, pady=(0, 14), sticky="w")
-
-        # Filename field
-        ctk.CTkLabel(
-            card,
-            text="Report Filename",
-            font=self.font_label,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=5, column=0, columnspan=2, padx=20, pady=(0, 4), sticky="w")
-
-        self.name_entry = ctk.CTkEntry(
-            card,
-            textvariable=self.name_var,
-            height=40,
-            font=self.font_body,
-            fg_color=TOKENS["bg_input"],
-            border_color=TOKENS["border"],
-            text_color=TOKENS["text_primary"],
-            placeholder_text="Library_Statistics_YYYY-MM-DD",
-        )
-        self.name_entry.grid(row=6, column=0, columnspan=2, padx=20, pady=(0, 4), sticky="ew")
-
-        ctk.CTkLabel(
-            card,
-            text="Saved in the record folder. The .xlsx extension is added automatically.",
-            font=self.font_helper,
-            text_color=TOKENS["text_muted"],
-            anchor="w",
-        ).grid(row=7, column=0, columnspan=2, padx=20, pady=(0, 12), sticky="w")
-
-        # Inline error banner (cleared on edit)
-        self.error_label = ctk.CTkLabel(
-            card,
-            text="",
-            font=self.font_helper,
-            text_color=TOKENS["error_text"],
-            anchor="w",
-            wraplength=440,
+        # One line of help that turns into the error message; two lines tall so
+        # the sheet never changes size.
+        self.message = ctk.CTkLabel(
+            body,
+            text=self.NOTE,
+            font=f.footnote,
+            text_color=TOKENS["secondary"],
+            anchor="nw",
             justify="left",
+            wraplength=390,
+            height=32,
         )
-        self.error_label.grid(row=8, column=0, columnspan=2, padx=20, pady=(0, 12), sticky="ew")
+        self.message.grid(row=3, column=0, padx=24, pady=(8, 0), sticky="ew")
 
-        # Clear inline errors as soon as user edits any field
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=4, column=0, padx=20, pady=(6, 18), sticky="e")
+        push_button(buttons, f, "Cancel", self.cancel, width=90).grid(row=0, column=0, padx=(0, 10))
+        push_button(buttons, f, "Create", self._handle_submit, default=True, width=90).grid(row=0, column=1)
+
         for var in (self.start_var, self.end_var, self.name_var):
             var.trace_add("write", lambda *_args: self._clear_error())
 
-        # Action row (min 44px height, 8px+ gap)
-        btn_row = ctk.CTkFrame(card, fg_color="transparent")
-        btn_row.grid(row=9, column=0, columnspan=2, padx=20, pady=(4, 20), sticky="ew")
-        btn_row.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkButton(
-            btn_row,
-            text="Cancel",
-            height=44,
-            width=110,
-            font=self.font_label,
-            fg_color=TOKENS["secondary_bg"],
-            hover_color=TOKENS["secondary_hover"],
-            text_color=TOKENS["secondary_text"],
-            command=self.destroy,
-        ).grid(row=0, column=1, padx=(0, 10))
-
-        self.submit_btn = ctk.CTkButton(
-            btn_row,
-            text="Create Report",
-            height=44,
-            width=160,
-            font=self.font_label,
-            fg_color=TOKENS["primary"],
-            hover_color=TOKENS["primary_hover"],
-            text_color=TOKENS["primary_text"],
-            command=self._handle_submit,
-        )
-        self.submit_btn.grid(row=0, column=2)
-
     def _clear_error(self) -> None:
-        self.error_label.configure(text="")
+        self.message.configure(text=self.NOTE, text_color=TOKENS["secondary"])
         for entry in (self.start_entry, self.end_entry, self.name_entry):
-            entry.configure(border_color=TOKENS["border"])
+            entry.configure(text_color=TOKENS["label"])
 
     def _show_error(self, message: str, *invalid_entries: ctk.CTkEntry) -> None:
-        self.error_label.configure(text=message)
+        self.message.configure(text=message, text_color=TOKENS["red"])
         for entry in invalid_entries:
-            entry.configure(border_color=TOKENS["error_border"])
+            entry.configure(text_color=TOKENS["red"])
         if invalid_entries:
             invalid_entries[0].focus_set()
+        self.sheet.shake()
 
     def _handle_submit(self) -> None:
+        if self.sheet.closing:
+            return
         start_raw = self.start_var.get().strip()
         end_raw = self.end_var.get().strip()
         raw_name = self.name_var.get().strip()
@@ -326,46 +890,37 @@ class ReportDialog(ctk.CTkToplevel):
         try:
             start_date = date.fromisoformat(start_raw)
         except ValueError:
-            self._show_error("Enter a valid Start Date in YYYY-MM-DD format.", self.start_entry)
+            self._show_error("Enter the From date as YYYY-MM-DD, for example 2026-12-01.", self.start_entry)
             return
 
         try:
             end_date = date.fromisoformat(end_raw)
         except ValueError:
-            self._show_error("Enter a valid End Date in YYYY-MM-DD format.", self.end_entry)
+            self._show_error("Enter the To date as YYYY-MM-DD, for example 2026-12-31.", self.end_entry)
             return
 
         if start_date > end_date:
             self._show_error(
-                "Start Date cannot be later than End Date.",
+                "The From date is after the To date. Swap them or pick a later To date.",
                 self.start_entry,
                 self.end_entry,
             )
             return
 
         if not raw_name:
-            self._show_error("Enter a filename for the report.", self.name_entry)
+            self._show_error("Enter a file name for the report.", self.name_entry)
             return
 
         if any(ch in raw_name for ch in '<>:/\\|?*"'):
-            self._show_error(
-                "Filename contains characters that Windows does not allow (< > : / \\ | ? * \").",
-                self.name_entry,
-            )
+            self._show_error('Remove these characters from the file name: < > : / \\ | ? * "', self.name_entry)
             return
 
         if raw_name in {".", ".."} or raw_name.endswith((" ", ".")):
-            self._show_error(
-                "Choose a valid filename without trailing spaces or periods.",
-                self.name_entry,
-            )
+            self._show_error("Remove the space or full stop at the end of the file name.", self.name_entry)
             return
 
         if raw_name.split(".", 1)[0].upper() in WINDOWS_RESERVED_NAMES:
-            self._show_error(
-                "That filename is reserved by Windows. Choose another name.",
-                self.name_entry,
-            )
+            self._show_error("Windows reserves that name. Choose a different file name.", self.name_entry)
             return
 
         if not raw_name.lower().endswith(".xlsx"):
@@ -373,29 +928,41 @@ class ReportDialog(ctk.CTkToplevel):
 
         output_path = RECORD_DIR / raw_name
         if output_path.exists():
-            self._show_error(
-                "That filename already exists. Change the filename and try again.",
-                self.name_entry,
-            )
+            self._show_error("A report with that name already exists. Choose a different file name.", self.name_entry)
             return
 
-        self.destroy()
-        self.on_submit(start_date, end_date, output_path)
+        def submit() -> None:
+            self.on_closed()
+            self.on_submit(start_date, end_date, output_path)
+
+        self.sheet.dismiss(then=submit)
 
 
+# ---------------------------------------------------------------------------
+# Main window
+# ---------------------------------------------------------------------------
 class LibraryRegisterApp(ctk.CTk):
     """Main CustomTkinter application window for the Library Register workflow."""
+
+    PAGE_SHIFT = 36  # how far a page slides in from, logical px
+
+    STEPS = {  # title, icon colour, symbol
+        1: ("Sync visits", "icon_blue", "sync"),
+        2: ("Make Excel files", "icon_green", "table"),
+        3: ("Make a report", "icon_orange", "bar_chart"),
+    }
 
     def __init__(self) -> None:
         super().__init__()
 
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
+        Spring.enabled = _motion_allowed()
 
-        self.title("Library Register System")
-        self.geometry("940x680")
-        self.minsize(820, 620)
-        self.configure(fg_color=TOKENS["bg_app"])
+        self.title("Library register")
+        self.geometry("940x620")
+        self.minsize(860, 560)
+        self.configure(fg_color=TOKENS["content"])
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         # Application state
@@ -404,28 +971,24 @@ class LibraryRegisterApp(ctk.CTk):
         self.device_port: str | None = None
         self.synced = False
         self.converted = False
+        self.reported = False
         self.current_step = 1
         self.is_busy = False
+        self.report_sheet: ReportSheet | None = None
+        self.status_level = ""
 
-        # Typography
-        ui_family = _ui_font_family()
-        mono_family = _mono_font_family()
-        self.font_header = ctk.CTkFont(family=ui_family, size=20, weight="bold")
-        self.font_subtitle = ctk.CTkFont(family=ui_family, size=13)
-        self.font_step_title = ctk.CTkFont(family=ui_family, size=16, weight="bold")
-        self.font_section = ctk.CTkFont(family=ui_family, size=13, weight="bold")
-        self.font_body = ctk.CTkFont(family=ui_family, size=13)
-        self.font_helper = ctk.CTkFont(family=ui_family, size=12)
-        self.font_mono = ctk.CTkFont(family=mono_family, size=12)
-
-        self.step_buttons: dict[int, ctk.CTkButton] = {}
+        self.fonts = Fonts()
+        self.sidebar_items: dict[int, SidebarItem] = {}
         self.pages: dict[int, ctk.CTkFrame] = {}
         self.action_buttons: list[ctk.CTkButton] = []
+        self.default_buttons: list[ctk.CTkButton] = []
 
         self._build_ui()
-        self.show_page(1)
+        self.show_page(1, animate=False)
+        for item in self.sidebar_items.values():
+            item.settle()
         self.set_status(
-            "Ready. Pair 'LibraryRegister-ESP32' in Windows Bluetooth settings, then click Search Device.",
+            f"Pair '{DEVICE_NAME}' in Windows Bluetooth settings, then click Sync Visits.",
             level="info",
         )
 
@@ -433,409 +996,238 @@ class LibraryRegisterApp(ctk.CTk):
     # UI Construction
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(2, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        self._build_header()
-        self._build_stepper()
-        self._build_pages_container()
-        self._build_status_bar()
+        self._build_sidebar()
+        edge = Hairline(self, TOKENS["box_border"])
+        edge.configure(height=0)
+        edge.grid(row=0, column=1, sticky="ns")
+        self._build_content()
 
-    def _build_header(self) -> None:
-        header = ctk.CTkFrame(
-            self,
-            fg_color=TOKENS["bg_surface"],
-            border_color=TOKENS["border"],
-            border_width=1,
-            corner_radius=12,
+    def _build_sidebar(self) -> None:
+        f = self.fonts
+        side = ctk.CTkFrame(self, fg_color=TOKENS["sidebar"], corner_radius=0, width=240)
+        side.grid(row=0, column=0, sticky="nsw")
+        side.grid_propagate(False)
+        side.grid_columnconfigure(0, weight=1)
+        side.grid_rowconfigure(5, weight=1)
+
+        ctk.CTkLabel(side, text="Library register", font=f.window_title, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=0, padx=18, pady=(22, 14), sticky="w"
         )
-        header.grid(row=0, column=0, padx=20, pady=(18, 10), sticky="ew")
-        header.grid_columnconfigure(0, weight=1)
 
-        title_block = ctk.CTkFrame(header, fg_color="transparent")
-        title_block.grid(row=0, column=0, padx=20, pady=14, sticky="w")
-
-        ctk.CTkLabel(
-            title_block,
-            text="Library Register System",
-            font=self.font_header,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w")
-
-        ctk.CTkLabel(
-            title_block,
-            text="ESP32 NFC check-in/out  |  Windows 11 report generator",
-            font=self.font_subtitle,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-        ).grid(row=1, column=0, pady=(2, 0), sticky="w")
-
-        controls = ctk.CTkFrame(header, fg_color="transparent")
-        controls.grid(row=0, column=1, padx=20, pady=14, sticky="e")
-
-        self.conn_badge = ctk.CTkLabel(
-            controls,
-            text="Disconnected",
-            font=self.font_helper,
-            fg_color=TOKENS["secondary_bg"],
-            text_color=TOKENS["secondary_text"],
-            corner_radius=8,
-            padx=12,
-            pady=6,
+        reader = ctk.CTkFrame(side, fg_color="transparent")
+        reader.grid(row=1, column=0, padx=10, sticky="ew")
+        reader.grid_columnconfigure(1, weight=1)
+        self.reader_dot = ctk.CTkFrame(reader, width=8, height=8, corner_radius=4, fg_color=TOKENS["tertiary"])
+        self.reader_dot.grid(row=0, column=0, padx=(14, 10))
+        ctk.CTkLabel(reader, text="Desk reader", font=f.body, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=1, sticky="w"
         )
-        self.conn_badge.grid(row=0, column=0, padx=(0, 12))
+        self.reader_value = ctk.CTkLabel(reader, text="Not connected", font=f.callout, text_color=TOKENS["secondary"])
+        self.reader_value.grid(row=0, column=2, padx=(4, 10))
 
+        ctk.CTkLabel(side, text="Steps", font=_font(11, "semibold"), text_color=TOKENS["secondary"], anchor="w").grid(
+            row=2, column=0, padx=20, pady=(20, 4), sticky="w"
+        )
+        steps = ctk.CTkFrame(side, fg_color="transparent")
+        steps.grid(row=3, column=0, padx=10, sticky="ew")
+        steps.grid_columnconfigure(0, weight=1)
+        for index, (step, (label, colour, symbol)) in enumerate(self.STEPS.items()):
+            icon = f.symbol(symbol, str(step))
+            item = SidebarItem(steps, f, label, icon, colour, lambda n=step: self._on_step_clicked(n))
+            item.grid(row=index, column=0, pady=1, sticky="ew")
+            self.sidebar_items[step] = item
+
+        appearance = ctk.CTkFrame(side, fg_color="transparent")
+        appearance.grid(row=6, column=0, padx=18, pady=(0, 18), sticky="ew")
+        appearance.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(appearance, text="Appearance", font=_font(11, "semibold"), text_color=TOKENS["secondary"], anchor="w").grid(
+            row=0, column=0, pady=(0, 6), sticky="w"
+        )
         self.theme_switch = ctk.CTkSegmentedButton(
-            controls,
-            values=["System", "Light", "Dark"],
-            font=self.font_helper,
-            height=34,
-            command=ctk.set_appearance_mode,
+            appearance,
+            values=["Auto", "Light", "Dark"],
+            font=f.callout,
+            height=24,
+            corner_radius=CONTROL_CORNER,
+            fg_color=TOKENS["sidebar_hover"],
+            unselected_color=TOKENS["sidebar_hover"],
+            unselected_hover_color=TOKENS["sidebar_hover"],
+            selected_color=TOKENS["box"],
+            selected_hover_color=TOKENS["box"],
+            text_color=TOKENS["label"],
+            command=lambda v: ctk.set_appearance_mode("System" if v == "Auto" else v),
         )
-        self.theme_switch.set("System")
-        self.theme_switch.grid(row=0, column=1)
+        self.theme_switch.set("Auto")
+        self.theme_switch.grid(row=1, column=0, sticky="ew")
 
-    def _build_stepper(self) -> None:
-        stepper = ctk.CTkFrame(self, fg_color="transparent")
-        stepper.grid(row=1, column=0, padx=20, pady=(0, 10), sticky="ew")
-        stepper.grid_columnconfigure((0, 1, 2), weight=1)
+    def _build_content(self) -> None:
+        content = ctk.CTkFrame(self, fg_color="transparent")
+        content.grid(row=0, column=2, sticky="nsew")
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_rowconfigure(0, weight=1)
 
-        steps = [
-            (1, "1. Connect & Sync"),
-            (2, "2. Convert to Excel"),
-            (3, "3. Statistics Record"),
-        ]
-        for idx, (step_num, label) in enumerate(steps):
-            pad_left = 0 if idx == 0 else 6
-            pad_right = 0 if idx == 2 else 6
-            btn = ctk.CTkButton(
-                stepper,
-                text=label,
-                height=44,
-                font=self.font_section,
-                corner_radius=10,
-                border_width=1,
-                command=lambda n=step_num: self._on_step_clicked(n),
-            )
-            btn.grid(row=0, column=idx, padx=(pad_left, pad_right), sticky="ew")
-            self.step_buttons[step_num] = btn
+        holder = ctk.CTkFrame(content, fg_color="transparent")
+        holder.grid(row=0, column=0, padx=32, pady=(24, 24), sticky="nsew")
+        holder.grid_columnconfigure(0, weight=1)
+        holder.grid_rowconfigure(0, weight=1)
 
-    def _build_pages_container(self) -> None:
-        container = ctk.CTkFrame(
-            self,
-            fg_color=TOKENS["bg_surface"],
-            border_color=TOKENS["border"],
-            border_width=1,
-            corner_radius=12,
-        )
-        container.grid(row=2, column=0, padx=20, pady=(0, 10), sticky="nsew")
-        container.grid_columnconfigure(0, weight=1)
-        container.grid_rowconfigure(0, weight=1)
+        # Pages are placed (not gridded) so they can slide; the area clips them.
+        page_area = ctk.CTkFrame(holder, fg_color="transparent", corner_radius=0)
+        page_area.grid(row=0, column=0, sticky="nsew")
+        self._page_slide = Spring(self, self._place_page, response=0.42, damping=0.86, precision=0.003)
 
-        self.pages[1] = self._build_page_1(container)
-        self.pages[2] = self._build_page_2(container)
-        self.pages[3] = self._build_page_3(container)
-
-    def _build_page_1(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        page = ctk.CTkFrame(parent, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            page,
-            text="Step 1 — Connect to the Library Device",
-            font=self.font_step_title,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, padx=24, pady=(24, 6), sticky="w")
-
-        ctk.CTkLabel(
-            page,
-            text=(
-                "First-time setup: pair 'LibraryRegister-ESP32' in Windows Bluetooth settings. "
-                "The app scans paired Bluetooth serial COM ports, verifies the ESP32 handshake, "
-                "and automatically synchronizes daily CSV files."
+        self.pages[1] = self._build_page(
+            page_area,
+            step=1,
+            title="Sync visits",
+            description=(
+                f"Copies each day's visit file from '{DEVICE_NAME}' to this PC over Bluetooth. "
+                "Pair the reader once in Windows Bluetooth settings before the first sync."
             ),
-            font=self.font_body,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-            justify="left",
-            wraplength=760,
-        ).grid(row=1, column=0, padx=24, pady=(0, 18), sticky="ew")
-
-        info_box = self._build_path_card(
-            page,
-            title="Raw CSV Destination",
-            path=RAW_DIR,
-            note="Downloaded daily attendance CSVs are stored here.",
+            folder=RAW_DIR,
+            primary=("Sync Visits", self.search_and_sync),
         )
-        info_box.grid(row=2, column=0, padx=24, pady=(0, 22), sticky="ew")
-
-        actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.grid(row=3, column=0, padx=24, pady=(0, 24), sticky="w")
-
-        search_btn = ctk.CTkButton(
-            actions,
-            text="Search Device & Sync",
-            height=44,
-            width=220,
-            font=self.font_section,
-            fg_color=TOKENS["primary"],
-            hover_color=TOKENS["primary_hover"],
-            text_color=TOKENS["primary_text"],
-            command=self.search_and_sync,
-        )
-        search_btn.grid(row=0, column=0, padx=(0, 10))
-        self.action_buttons.append(search_btn)
-
-        return page
-
-    def _build_page_2(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        page = ctk.CTkFrame(parent, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            page,
-            text="Step 2 — Convert Daily CSVs to Excel",
-            font=self.font_step_title,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, padx=24, pady=(24, 6), sticky="w")
-
-        ctk.CTkLabel(
-            page,
-            text=(
-                "Missing older CSVs are downloaded while existing older files remain untouched. "
-                "The latest three dates are checked and refreshed when their contents differ."
+        self.pages[2] = self._build_page(
+            page_area,
+            step=2,
+            title="Make Excel files",
+            description=(
+                "Each day becomes a workbook with a visits sheet and a department summary. "
+                "The latest three days are rebuilt when they change; older ones are kept."
             ),
-            font=self.font_body,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-            justify="left",
-            wraplength=760,
-        ).grid(row=1, column=0, padx=24, pady=(0, 16), sticky="ew")
-
-        self._build_path_card(
-            page,
-            title="Raw CSV Folder",
-            path=RAW_DIR,
-        ).grid(row=2, column=0, padx=24, pady=(0, 10), sticky="ew")
-
-        self._build_path_card(
-            page,
-            title="Daily Excel Output Folder",
-            path=EXCEL_DIR,
-        ).grid(row=3, column=0, padx=24, pady=(0, 20), sticky="ew")
-
-        actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.grid(row=4, column=0, padx=24, pady=(0, 24), sticky="w")
-
-        convert_btn = ctk.CTkButton(
-            actions,
-            text="Convert to Excel (.xlsx)",
-            height=44,
-            width=220,
-            font=self.font_section,
-            fg_color=TOKENS["primary"],
-            hover_color=TOKENS["primary_hover"],
-            text_color=TOKENS["primary_text"],
-            command=self.convert_files,
+            folder=EXCEL_DIR,
+            primary=("Make Excel Files", self.convert_files),
+            secondary=("Sync Again", self.retry_sync),
         )
-        convert_btn.grid(row=0, column=0, padx=(0, 10))
-
-        resync_btn = ctk.CTkButton(
-            actions,
-            text="Rescan / Sync Again",
-            height=44,
-            width=180,
-            font=self.font_section,
-            fg_color=TOKENS["secondary_bg"],
-            hover_color=TOKENS["secondary_hover"],
-            text_color=TOKENS["secondary_text"],
-            command=self.retry_sync,
-        )
-        resync_btn.grid(row=0, column=1, padx=(0, 10))
-
-        back_btn = ctk.CTkButton(
-            actions,
-            text="Back",
-            height=44,
-            width=100,
-            font=self.font_section,
-            fg_color=TOKENS["secondary_bg"],
-            hover_color=TOKENS["secondary_hover"],
-            text_color=TOKENS["secondary_text"],
-            command=lambda: self.show_page(1),
-        )
-        back_btn.grid(row=0, column=2)
-
-        self.action_buttons.extend([convert_btn, resync_btn, back_btn])
-        return page
-
-    def _build_page_3(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        page = ctk.CTkFrame(parent, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            page,
-            text="Step 3 — Create the Statistics Record",
-            font=self.font_step_title,
-            text_color=TOKENS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, padx=24, pady=(24, 6), sticky="w")
-
-        ctk.CTkLabel(
-            page,
-            text=(
-                "Generate a date-range report with department and FA/ST columns from the supplied "
-                "library statistics sheet. Reports are saved directly in the record folder."
+        self.pages[3] = self._build_page(
+            page_area,
+            step=3,
+            title="Make a report",
+            description=(
+                "Counts faculty and student visits per department for the dates you choose, "
+                "in the library's daily statistics layout."
             ),
-            font=self.font_body,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-            justify="left",
-            wraplength=760,
-        ).grid(row=1, column=0, padx=24, pady=(0, 18), sticky="ew")
-
-        self._build_path_card(
-            page,
-            title="Report Output Folder",
-            path=RECORD_DIR,
-            note="Compiled Excel statistics workbooks are saved here.",
-        ).grid(row=2, column=0, padx=24, pady=(0, 22), sticky="ew")
-
-        actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.grid(row=3, column=0, padx=24, pady=(0, 24), sticky="w")
-
-        record_btn = ctk.CTkButton(
-            actions,
-            text="Create Statistics Record",
-            height=44,
-            width=220,
-            font=self.font_section,
-            fg_color=TOKENS["primary"],
-            hover_color=TOKENS["primary_hover"],
-            text_color=TOKENS["primary_text"],
-            command=self.open_report_popup,
+            folder=RECORD_DIR,
+            primary=("New Report…", self.open_report_popup),
         )
-        record_btn.grid(row=0, column=0, padx=(0, 10))
 
-        back_btn = ctk.CTkButton(
-            actions,
-            text="Back to Device / Sync",
-            height=44,
-            width=190,
-            font=self.font_section,
-            fg_color=TOKENS["secondary_bg"],
-            hover_color=TOKENS["secondary_hover"],
-            text_color=TOKENS["secondary_text"],
-            command=lambda: self.show_page(1),
-        )
-        back_btn.grid(row=0, column=1)
+        self._build_status(holder)
 
-        self.action_buttons.extend([record_btn, back_btn])
-        return page
-
-    def _build_path_card(
+    def _build_page(
         self,
         parent: ctk.CTkFrame,
+        *,
+        step: int,
         title: str,
-        path: Path,
-        note: str | None = None,
+        description: str,
+        folder: Path,
+        primary: tuple[str, Callable[[], None]],
+        secondary: tuple[str, Callable[[], None]] | None = None,
     ) -> ctk.CTkFrame:
-        card = ctk.CTkFrame(
-            parent,
-            fg_color=TOKENS["bg_subtle"],
-            border_color=TOKENS["border"],
-            border_width=1,
-            corner_radius=10,
+        f = self.fonts
+        page = ctk.CTkFrame(parent, fg_color="transparent")
+        page.grid_columnconfigure(0, weight=1)
+
+        # Header card: large icon, title, one-paragraph description.
+        header = Box(page)
+        header.grid(row=0, column=0, sticky="ew")
+        header.body.grid_columnconfigure(0, weight=0)
+        header.body.grid_columnconfigure(1, weight=1)
+        _, colour, symbol = self.STEPS[step]
+        icon_square(header.body, f.icon_large, f.symbol(symbol, str(step)), colour, 48, 11).grid(
+            row=0, column=0, rowspan=2, padx=(12, 14), pady=12, sticky="n"
         )
-        card.grid_columnconfigure(0, weight=1)
-
+        ctk.CTkLabel(header.body, text=title, font=f.pane_title, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=1, padx=(0, 12), pady=(12, 2), sticky="w"
+        )
         ctk.CTkLabel(
-            card,
-            text=title,
-            font=self.font_section,
-            text_color=TOKENS["text_primary"],
+            header.body,
+            text=description,
+            font=f.callout,
+            text_color=TOKENS["secondary"],
             anchor="w",
-        ).grid(row=0, column=0, padx=14, pady=(10, 2), sticky="w")
-
-        ctk.CTkLabel(
-            card,
-            text=str(path),
-            font=self.font_mono,
-            text_color=TOKENS["text_secondary"],
-            anchor="w",
-            wraplength=610,
             justify="left",
-        ).grid(row=1, column=0, padx=14, pady=(0, 4 if note else 10), sticky="ew")
+            wraplength=CONTENT_WIDTH - 120,
+        ).grid(row=1, column=1, padx=(0, 12), pady=(0, 12), sticky="w")
 
-        if note:
-            ctk.CTkLabel(
-                card,
-                text=note,
-                font=self.font_helper,
-                text_color=TOKENS["text_muted"],
-                anchor="w",
-            ).grid(row=2, column=0, padx=14, pady=(0, 10), sticky="w")
-
-        ctk.CTkButton(
-            card,
-            text="Open Folder",
-            height=36,
-            width=110,
-            font=self.font_helper,
-            fg_color=TOKENS["secondary_bg"],
-            hover_color=TOKENS["secondary_hover"],
-            text_color=TOKENS["secondary_text"],
-            command=lambda p=path: _open_directory(p),
-        ).grid(row=0, column=1, rowspan=3 if note else 2, padx=14, pady=10, sticky="e")
-
-        return card
-
-    def _build_status_bar(self) -> None:
-        status_card = ctk.CTkFrame(
-            self,
-            fg_color=TOKENS["bg_surface"],
-            border_color=TOKENS["border"],
-            border_width=1,
-            corner_radius=12,
+        # Folder box: label, path, Open Folder button.
+        ctk.CTkLabel(page, text="Folder", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
+            row=1, column=0, padx=4, pady=(22, 6), sticky="w"
         )
-        status_card.grid(row=3, column=0, padx=20, pady=(0, 18), sticky="ew")
-        status_card.grid_columnconfigure(1, weight=1)
-
-        self.status_badge = ctk.CTkLabel(
-            status_card,
-            text="INFO",
-            font=self.font_helper,
-            fg_color=TOKENS["info_bg"],
-            text_color=TOKENS["info_text"],
-            corner_radius=6,
-            padx=10,
-            pady=4,
-            width=84,
+        folder_box = Box(page)
+        folder_box.grid(row=2, column=0, sticky="ew")
+        folder_box.body.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(folder_box.body, text="Saved to", font=f.body, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=0, padx=12, pady=(9, 0), sticky="w"
         )
-        self.status_badge.grid(row=0, column=0, padx=(16, 12), pady=(14, 6), sticky="nw")
+        ctk.CTkLabel(
+            folder_box.body,
+            text=str(folder),
+            font=f.callout,
+            text_color=TOKENS["secondary"],
+            anchor="w",
+            justify="left",
+            wraplength=CONTENT_WIDTH - 180,
+        ).grid(row=1, column=0, padx=12, pady=(0, 9), sticky="w")
+        push_button(folder_box.body, f, "Open Folder", lambda p=folder: _open_directory(p)).grid(
+            row=0, column=1, rowspan=2, padx=12
+        )
 
+        # Actions, right-aligned with the default button last.
+        actions = ctk.CTkFrame(page, fg_color="transparent")
+        actions.grid(row=3, column=0, pady=(16, 0), sticky="e")
+        col = 0
+        if secondary:
+            secondary_btn = push_button(actions, f, secondary[0], secondary[1])
+            secondary_btn.grid(row=0, column=col, padx=(0, 10))
+            self.action_buttons.append(secondary_btn)
+            col += 1
+        primary_btn = push_button(actions, f, primary[0], primary[1], default=True, width=140)
+        primary_btn.grid(row=0, column=col)
+        self.action_buttons.append(primary_btn)
+        self.default_buttons.append(primary_btn)
+
+        return page
+
+    def _build_status(self, parent: ctk.CTkFrame) -> None:
+        f = self.fonts
+        box = Box(parent)
+        box.grid(row=1, column=0, sticky="ew")
+        cell = box.body
+        cell.grid_columnconfigure(0, weight=0)
+        cell.grid_columnconfigure(1, weight=1)
+
+        # The dot sits centred in a fixed square so it can pop without moving the text.
+        dot_holder = ctk.CTkFrame(cell, fg_color="transparent", corner_radius=0, width=16, height=16)
+        dot_holder.grid(row=0, column=0, padx=(8, 0), pady=(11, 0), sticky="n")
+        self.status_dot = ctk.CTkFrame(dot_holder, width=8, height=8, corner_radius=4, fg_color=TOKENS["accent"])
+        self.status_dot.place(relx=0.5, rely=0.5, anchor="center")
+        self._dot_pop = Spring(self, self._size_status_dot, value=1.0, response=0.34, damping=0.42, precision=0.01)
         self.status_label = ctk.CTkLabel(
-            status_card,
+            cell,
             text="",
-            font=self.font_body,
-            text_color=TOKENS["text_primary"],
+            font=f.body,
+            text_color=TOKENS["label"],
             anchor="w",
             justify="left",
-            wraplength=740,
+            wraplength=CONTENT_WIDTH - 40,
         )
-        self.status_label.grid(row=0, column=1, padx=(0, 16), pady=(12, 6), sticky="ew")
+        self.status_label.grid(row=0, column=1, padx=(6, 12), pady=8, sticky="w")
 
+        # Shown only while something is running.
         self.progress_bar = ctk.CTkProgressBar(
-            status_card,
+            cell,
             mode="indeterminate",
-            height=6,
-            progress_color=TOKENS["primary"],
+            height=3,
+            corner_radius=2,
+            fg_color=TOKENS["separator"],
+            progress_color=TOKENS["accent"],
         )
-        self.progress_bar.grid(row=1, column=0, columnspan=2, padx=16, pady=(4, 14), sticky="ew")
-        self.progress_bar.set(0)
+        self.progress_bar.grid(row=1, column=0, columnspan=2, padx=12, pady=(0, 10), sticky="ew")
+        self.progress_bar.grid_remove()
 
     # ------------------------------------------------------------------
     # State & Navigation Helpers
@@ -845,99 +1237,71 @@ class LibraryRegisterApp(ctk.CTk):
         state = "disabled" if busy else "normal"
         for btn in self.action_buttons:
             btn.configure(state=state)
+            if btn in self.default_buttons:
+                btn.configure(fg_color=TOKENS["tertiary"] if busy else TOKENS["accent"])
         self._refresh_stepper_styles()
         if busy:
+            self.progress_bar.grid()
             self.progress_bar.start()
         else:
             self.progress_bar.stop()
-            self.progress_bar.set(0)
+            self.progress_bar.grid_remove()
 
     def set_status(self, message: str, level: str = "info") -> None:
-        badge_map = {
-            "info": ("INFO", TOKENS["info_bg"], TOKENS["info_text"]),
-            "working": ("WORKING", TOKENS["info_bg"], TOKENS["info_text"]),
-            "success": ("SUCCESS", TOKENS["success_bg"], TOKENS["success_text"]),
-            "warning": ("WARNING", TOKENS["warning_bg"], TOKENS["warning_text"]),
-            "error": ("ERROR", TOKENS["error_bg"], TOKENS["error_text"]),
-        }
-        label, bg, fg = badge_map.get(level, badge_map["info"])
-        self.status_badge.configure(text=label, fg_color=bg, text_color=fg)
+        if message != self.status_label.cget("text") or level != self.status_level:
+            self._dot_pop.set(0.3)
+            self._dot_pop.animate_to(1.0)
+        self.status_level = level
+        self.status_dot.configure(fg_color=TOKENS[STATUS_DOT.get(level, "accent")])
         self.status_label.configure(text=message)
 
+    def _size_status_dot(self, scale: float) -> None:
+        diameter = max(2, round(8 * scale))
+        self.status_dot.configure(width=diameter, height=diameter, corner_radius=diameter / 2)
+
     def _update_connection_badge(self) -> None:
-        if self.connection is not None and self.connection.is_open and self.device_port:
-            self.conn_badge.configure(
-                text=f"Connected: {self.device_port}",
-                fg_color=TOKENS["success_bg"],
-                text_color=TOKENS["success_text"],
-            )
-        else:
-            self.conn_badge.configure(
-                text="Disconnected",
-                fg_color=TOKENS["secondary_bg"],
-                text_color=TOKENS["secondary_text"],
-            )
+        connected = self.connection is not None and self.connection.is_open and self.device_port
+        self.reader_dot.configure(fg_color=TOKENS["green" if connected else "tertiary"])
+        self.reader_value.configure(text=self.device_port if connected else "Not connected")
 
     def _on_step_clicked(self, step_num: int) -> None:
         if self.is_busy:
             return
         if step_num == 2 and not self.synced:
-            self.set_status("Connect to the ESP32 and sync CSV files before Step 2.", level="warning")
+            self.set_status("Sync visits first. Make Excel files opens after a successful sync.", level="warning")
             return
         if step_num == 3 and not self.converted:
-            self.set_status("Convert daily CSV files to Excel before Step 3.", level="warning")
+            self.set_status("Make the Excel files first. Make a report opens after that.", level="warning")
             return
         self.show_page(step_num)
 
-    def show_page(self, page_number: int) -> None:
+    def show_page(self, page_number: int, animate: bool = True) -> None:
+        """Show a step's page; it slides in from the side of travel."""
+        previous = self.current_step
         self.current_step = page_number
         for num, frame in self.pages.items():
-            if num == page_number:
-                frame.grid(row=0, column=0, sticky="nsew")
-            else:
-                frame.grid_forget()
+            if num != page_number:
+                frame.place_forget()
+        if animate and page_number != previous:
+            self._page_slide.set(1.0 if page_number > previous else -1.0)
+            self._page_slide.animate_to(0.0)
+        elif page_number != previous or not self._page_slide.running:
+            self._page_slide.set(0.0)
         self._refresh_stepper_styles()
 
-    def _refresh_stepper_styles(self) -> None:
-        unlocked = {
-            1: True,
-            2: self.synced,
-            3: self.converted,
-        }
-        completed = {
-            1: self.synced,
-            2: self.converted,
-            3: False,
-        }
-        for step_num, btn in self.step_buttons.items():
-            is_active = step_num == self.current_step
-            is_done = completed[step_num]
-            is_unlocked = unlocked[step_num] and not self.is_busy
+    def _place_page(self, offset: float) -> None:
+        self.pages[self.current_step].place(x=round(offset * self.PAGE_SHIFT), y=0, relwidth=1)
 
-            if is_active:
-                btn.configure(
-                    fg_color=TOKENS["primary"],
-                    hover_color=TOKENS["primary_hover"],
-                    text_color=TOKENS["primary_text"],
-                    border_color=TOKENS["primary"],
-                    state="normal" if not self.is_busy else "disabled",
-                )
-            elif is_done:
-                btn.configure(
-                    fg_color=TOKENS["success_bg"],
-                    hover_color=TOKENS["success_bg"],
-                    text_color=TOKENS["success_text"],
-                    border_color=TOKENS["success_border"],
-                    state="normal" if is_unlocked else "disabled",
-                )
-            else:
-                btn.configure(
-                    fg_color=TOKENS["bg_surface"],
-                    hover_color=TOKENS["secondary_bg"],
-                    text_color=TOKENS["text_secondary"] if is_unlocked else TOKENS["text_muted"],
-                    border_color=TOKENS["border"],
-                    state="normal" if is_unlocked else "disabled",
-                )
+    def _refresh_stepper_styles(self) -> None:
+        unlocked = {1: True, 2: self.synced, 3: self.converted}
+        done = {1: self.synced, 2: self.converted, 3: self.reported}
+        for step, item in self.sidebar_items.items():
+            item.set_state(
+                enabled=unlocked[step] and not self.is_busy,
+                unlocked=unlocked[step],
+                selected=step == self.current_step,
+                done=done[step],
+            )
 
     # ------------------------------------------------------------------
     # Serial & Backend Operations (Background Threaded)
@@ -986,7 +1350,7 @@ class LibraryRegisterApp(ctk.CTk):
         if self.is_busy:
             return
         self._set_busy(True)
-        self.set_status("Searching paired Bluetooth serial ports...", level="working")
+        self.set_status("Looking for the desk reader on paired Bluetooth ports…", level="working")
         self.close_connection()
 
         def worker() -> None:
@@ -998,10 +1362,7 @@ class LibraryRegisterApp(ctk.CTk):
             protocol = DeviceProtocol(connection)
             self.after(
                 0,
-                lambda: self.set_status(
-                    f"Found {DEVICE_NAME} on {port}. Syncing daily CSV files...",
-                    level="working",
-                ),
+                lambda: self.set_status(f"Found the reader on {port}. Syncing visits…", level="working"),
             )
             try:
                 downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol)
@@ -1020,8 +1381,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._set_busy(False)
         self.show_page(1)
         self.set_status(
-            "Device not found. Pair 'LibraryRegister-ESP32' in Windows Settings -> "
-            "Bluetooth & devices, then click Search Device & Sync again.",
+            "No reader found. Check it is switched on and paired in Settings > "
+            "Bluetooth & devices, then click Sync Visits again.",
             level="warning",
         )
 
@@ -1044,9 +1405,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._set_busy(False)
         self.show_page(2)
         self.set_status(
-            f"Connected on {port}. CSV sync successful: {downloaded} new, "
-            f"{refreshed} refreshed (latest 3 checked), {unchanged} unchanged/skipped.\n"
-            f"Saved in: {RAW_DIR}" + self._failure_note(failed),
+            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged."
+            + self._failure_note(failed),
             level="warning" if failed else "success",
         )
 
@@ -1064,7 +1424,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._set_busy(False)
         self.show_page(1)
         self.set_status(
-            f"Device found on {port}, but CSV sync failed: {exc}\nClick Search Device & Sync to retry.",
+            f"Found the reader on {port}, but the sync stopped: {exc}\n"
+            "Click Sync Visits to try again.",
             level="error",
         )
 
@@ -1076,7 +1437,7 @@ class LibraryRegisterApp(ctk.CTk):
             return
 
         self._set_busy(True)
-        self.set_status("Syncing CSV files from the connected ESP32...", level="working")
+        self.set_status("Syncing visits from the reader…", level="working")
         protocol = self.protocol_client
 
         def worker() -> None:
@@ -1096,8 +1457,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._set_busy(False)
         self._refresh_stepper_styles()
         self.set_status(
-            f"CSV sync successful: {downloaded} new, {refreshed} refreshed, "
-            f"{unchanged} unchanged/skipped.\nSaved in: {RAW_DIR}" + self._failure_note(failed),
+            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged."
+            + self._failure_note(failed),
             level="warning" if failed else "success",
         )
 
@@ -1105,21 +1466,21 @@ class LibraryRegisterApp(ctk.CTk):
     def _failure_note(failed: list[str]) -> str:
         if not failed:
             return ""
-        return f"\nSkipped {len(failed)} bad file(s): " + "; ".join(failed)
+        return f"\nSkipped {len(failed)} file(s) that could not be read: " + "; ".join(failed)
 
     def _on_retry_error(self, exc: Exception) -> None:
         self._set_busy(False)
-        self.set_status(f"CSV sync failed: {exc}", level="error")
+        self.set_status(f"The sync stopped: {exc}\nClick Sync Again to retry.", level="error")
 
     def convert_files(self) -> None:
         if self.is_busy:
             return
         if not self.synced:
-            self.set_status("Please connect to the ESP32 and sync the CSV files first.", level="warning")
+            self.set_status("Sync visits first, then make the Excel files.", level="warning")
             return
 
         self._set_busy(True)
-        self.set_status("Converting CSV files to Excel workbooks...", level="working")
+        self.set_status("Making Excel files…", level="working")
 
         def worker() -> None:
             try:
@@ -1143,8 +1504,7 @@ class LibraryRegisterApp(ctk.CTk):
         self._set_busy(False)
         self.show_page(3)
         self.set_status(
-            f"Excel conversion successful. Created: {created}; refreshed (latest 3): {refreshed}; "
-            f"older existing workbooks kept: {skipped_count}.\nSaved in: {EXCEL_DIR}"
+            f"Excel files made: {created} new, {refreshed} updated, {skipped_count} unchanged."
             + self._failure_note(failed),
             level="warning" if failed else "success",
         )
@@ -1153,13 +1513,16 @@ class LibraryRegisterApp(ctk.CTk):
         self.converted = False
         self._set_busy(False)
         self._refresh_stepper_styles()
-        self.set_status(f"Excel conversion FAILED: {exc}", level="error")
+        self.set_status(
+            f"The Excel files were not made: {exc}\nFix or remove that file, then try again.",
+            level="error",
+        )
 
     def open_report_popup(self) -> None:
-        if self.is_busy:
+        if self.is_busy or self.report_sheet is not None:
             return
         if not self.converted:
-            self.set_status("Convert the daily CSV files successfully before creating a report.", level="warning")
+            self.set_status("Make the Excel files first, then make a report.", level="warning")
             return
 
         dates = sorted(
@@ -1169,11 +1532,14 @@ class LibraryRegisterApp(ctk.CTk):
         )
         start_value = dates[0].isoformat() if dates else date.today().isoformat()
         end_value = dates[-1].isoformat() if dates else date.today().isoformat()
-        ReportDialog(self, start_value, end_value, self._create_report)
+        self.report_sheet = ReportSheet(self, start_value, end_value, self._create_report, self._on_report_sheet_closed)
+
+    def _on_report_sheet_closed(self) -> None:
+        self.report_sheet = None
 
     def _create_report(self, start_date: date, end_date: date, output_path: Path) -> None:
         self._set_busy(True)
-        self.set_status("Creating statistics report...", level="working")
+        self.set_status("Making the report…", level="working")
 
         def worker() -> None:
             try:
@@ -1191,15 +1557,18 @@ class LibraryRegisterApp(ctk.CTk):
         unmapped: int,
         missing: list[str],
     ) -> None:
+        self.reported = True
         self._set_busy(False)
-        details = f"Report created: {output_path}\nVisits counted: {visits}; unmapped rows: {unmapped}."
+        details = f"Report saved: {output_path.name}. {visits} visits counted."
+        if unmapped:
+            details += f" {unmapped} row(s) need a department or type check (see the Unmapped sheet)."
         if missing:
-            details += f"\nMissing daily source CSVs: {', '.join(missing)}"
-        self.set_status(details, level="success")
+            details += f"\nNo visit file for: {', '.join(missing)}"
+        self.set_status(details, level="warning" if unmapped else "success")
 
     def _on_report_error(self, exc: Exception) -> None:
         self._set_busy(False)
-        self.set_status(f"Report creation FAILED: {exc}", level="error")
+        self.set_status(f"The report was not saved: {exc}", level="error")
 
     def _on_close(self) -> None:
         self.close_connection()
@@ -1207,6 +1576,7 @@ class LibraryRegisterApp(ctk.CTk):
 
 
 def main() -> None:
+    _load_bundled_fonts()
     app = LibraryRegisterApp()
     app.mainloop()
 
