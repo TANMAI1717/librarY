@@ -1,64 +1,123 @@
+<div align="center">
+
 # Library Register
 
-A tap-in, tap-out visitor register for a library. Visitors tap their card on a
-desk reader. The reader saves each visit, and a desktop app collects the visits
-and turns them into Excel files and reports.
+**A visitor register for a library: tap a card in, tap it out.**
+
+A desk reader saves each visit. A desktop app collects the visits and turns
+them into Excel files and reports.
+
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![ESP32](https://img.shields.io/badge/Reader-ESP32-E7352C?logo=espressif&logoColor=white)
+![Excel](https://img.shields.io/badge/Exports-Excel-217346)
+
+[How it works](#how-it-works) •
+[Get started](#get-started) •
+[Desk reader](#desk-reader) •
+[Project layout](#project-layout)
+
+<br>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Documents/preview-dark.png">
-  <img alt="Library Register app: the Sync visits step" src="Documents/preview-light.png" width="720">
+  <img alt="The Library Register app on its Sync visits step" src="Documents/preview-light.png" width="760">
 </picture>
+
+</div>
 
 ## How it works
 
-1. **Desk reader:** an ESP32 with an NFC reader, a clock and a microSD card.
-   Visitors tap their card once on the way in and again on the way out. Each
-   day's visits are saved as a CSV file on the SD card.
-2. **Sync visits:** the app copies each day's file to the PC over Bluetooth.
-3. **Make Excel files:** each day becomes a workbook with a visits sheet and a
-   summary by department.
-4. **Make a report:** counts faculty and student visits per department for any
-   range of dates.
+| Step | What happens |
+| :--- | :--- |
+| **Tap in, tap out** | Visitors tap their card on the desk reader when they arrive and again when they leave. The reader saves each day's visits to its SD card. |
+| **Sync visits** | The app copies each day's file to the PC over Bluetooth. |
+| **Make Excel files** | Each day becomes a workbook with a visits sheet and a summary by department. |
+| **Make a report** | The app counts faculty and student visits per department for any range of dates. |
 
-## Run the app
+## Get started
 
-You need Python 3.10 or later.
+**1. Install the requirements** (Python 3.10 or later):
 
 ```sh
 pip install customtkinter pyserial openpyxl pillow
+```
+
+**2. Pair the reader.** Pair `LibraryRegister-ESP32` in your computer's
+Bluetooth settings.
+
+**3. Run the app:**
+
+```sh
 cd "Program(py)/ui"
 python library_register_gui.py
 ```
 
-Pillow is optional. Before the first sync, pair `LibraryRegister-ESP32` in your
-computer's Bluetooth settings.
+> [!TIP]
+> Open **Settings** in the bottom-left corner of the app to change:
+> - **Display:** Larger Text, Default or More Space
+> - **Appearance:** Light, Dark or Auto
+> - **Animations:** On, Off or Auto
+>
+> Your choices are saved for next time.
 
-Settings, in the bottom-left corner of the app, has these options:
-- **Display:** Larger Text, Default or More Space.
-- **Appearance:** Light, Dark or Auto.
-- **Animations:** On, Off or Auto.
+> [!NOTE]
+> Pillow is optional. The app runs without it.
 
 ## Desk reader
 
-The firmware is `esp32_codes_1/esp32_registrar_code.cpp`. It needs these parts:
-- an ESP32-WROOM
-- an RC522 NFC reader
-- a DS3231 clock
-- a microSD module
+The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_registrar_code.cpp).
 
-The comment at the top of that file lists the pins, the libraries to install,
-and the USB command that writes a visitor's details to a card.
+| Part | Job |
+| :--- | :--- |
+| ESP32-WROOM | Runs the reader and sends files over Bluetooth |
+| RC522 NFC reader | Reads visitor cards (NTAG213 stickers) |
+| DS3231 clock | Keeps the time of each visit |
+| microSD module | Stores one CSV file per day |
 
-## Folders
+<details>
+<summary><b>Wiring</b></summary>
 
-| Path | Contents |
-| --- | --- |
-| `Program(py)/ui` | Desktop app and its fonts |
-| `Program(py)/back` | Bluetooth sync, Excel files and reports |
-| `Program(py)/back/LibraryRegisterData` | Synced CSVs, Excel files and saved reports |
-| `esp32_codes_1` | Desk reader firmware |
+<br>
 
-## Licences
+| Connection | ESP32 pin |
+| :--- | :---: |
+| RC522 SDA (SS) | 5 |
+| RC522 RST | 22 |
+| SD card CS | 4 |
+| SPI SCK / MISO / MOSI (shared) | 18 / 19 / 23 |
+| DS3231 SDA / SCL | 21 / 26 |
 
-The app bundles Inter (SIL Open Font License) and Material Symbols (Apache
-2.0). Their licence files are in `Program(py)/ui/fonts`.
+</details>
+
+<details>
+<summary><b>Writing a visitor card</b></summary>
+
+<br>
+
+1. Hold the card on the reader.
+2. Send this over USB serial at 115200 baud:
+
+   ```text
+   WRITE|USN|Name|Department|Year|VisitorType
+   ```
+
+   For example:
+
+   ```text
+   WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
+   ```
+
+The visitor's details are stored on the card itself.
+
+</details>
+
+## Project layout
+
+```text
+Program(py)/
+├── ui/                       Desktop app and its fonts
+└── back/                     Bluetooth sync, Excel files and reports
+    └── LibraryRegisterData/  Synced CSVs, Excel files and saved reports
+esp32_codes_1/                Desk reader firmware
+Documents/                    Screenshots
+```
