@@ -1299,6 +1299,7 @@ class Sheet:
     DIM_STEPS = 8
     DIM_LEAD = 1.4  # dimming ends before the sheet is full size
     REVEAL = 0.97
+    REFRESH_DELAY = 90  # ms after the window stops changing size
 
     def __init__(
         self,
@@ -1326,6 +1327,8 @@ class Sheet:
         self.width = max(app.winfo_width(), 1)
         self.height = max(app.winfo_height(), 1)
         self.capture = self._capture()
+        self._picture_source = self.capture  # None: the backdrop is a plain tint
+        self._refresh_timer: str | None = None
         self._dim_levels: list = [self.capture] + [None] * self.DIM_STEPS
         self._backdrop_photo = None
         self._dim_step = -1
@@ -1415,6 +1418,14 @@ class Sheet:
         except tk.TclError:
             return None
 
+    def _holder_right(self) -> int:
+        """Right edge of the panel the anchor sits in."""
+        try:
+            holder = self.anchor.master
+            return holder.winfo_rootx() + holder.winfo_width() - self.app.winfo_rootx()
+        except (AttributeError, tk.TclError):
+            return 0
+
     def _layout(self) -> None:
         """Where the sheet rests and where it opens from."""
         edge = self._px(16)
@@ -1428,10 +1439,17 @@ class Sheet:
         middle = (ay0 + ay1) / 2
         right = ax0 - self._px(self.GAP)
 
+        left = max(ax1 + self._px(self.GAP), self._holder_right() + edge)
+        top = min(max(round(middle - h / 2), edge), self.height - h - edge)
         if anchor is not None and right - w >= edge:
             # Beside the anchor, on its left, centred on it where the window allows.
-            top = min(max(round(middle - h / 2), edge), self.height - h - edge)
             self.rest = (right - w, top)
+        elif anchor is not None and left + w <= self.width - edge:
+            # Beside the anchor, on its right, clear of the panel it sits in.
+            self.rest = (left, top)
+            half = max((ay1 - ay0) / 2, self._px(12))
+            self.start = (left, middle - half, left + self._px(4), middle + half)
+            return
         else:
             self.rest = ((self.width - w) // 2, max(edge, round((self.height - h) * 0.3)))
             right = min(max(right, self.rest[0] + self._px(4)), self.rest[0] + w)
@@ -1710,10 +1728,6 @@ class Sheet:
             self.snapshot = self._picture  # shown while the sheet opens
         self._picture = None
 
-        self._size_limits = (tk.Wm.wm_minsize(self.app), tk.Wm.wm_maxsize(self.app))
-        size = (self.app.winfo_width(), self.app.winfo_height())
-        tk.Wm.wm_minsize(self.app, *size)
-        tk.Wm.wm_maxsize(self.app, *size)
         self._keys = [
             (sequence, self.app.bind(sequence, lambda _e, act=action: None if self.closing else act()))
             for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
@@ -1761,7 +1775,44 @@ class Sheet:
         if (event.width, event.height) != (self.width, self.height):
             self.width, self.height = event.width, event.height
             self._layout()
+            self._shape_key = None
             self._paint()
+            if self._refresh_timer is not None:
+                self.app.after_cancel(self._refresh_timer)
+            self._refresh_timer = self.app.after(self.REFRESH_DELAY, self._refresh_backdrop)
+
+    def _refresh_backdrop(self) -> None:
+        """Show the window behind the sheet at its new size."""
+        self._refresh_timer = None
+        if self.removed or self.closing or self._picture_source is None:
+            return
+        tk.Place.place_forget(self.canvas)
+        tk.Place.place_forget(self.content)
+        self._content_at = None
+        try:
+            self.app.update_idletasks()
+            _repaint_now(self.app)
+            self._wait_for_refresh()
+            self.width, self.height = max(self.app.winfo_width(), 1), max(self.app.winfo_height(), 1)
+            capture = self._capture()
+        finally:
+            self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
+            tk.Misc.tkraise(self.canvas)
+        self.capture = capture
+        self._dim_levels = [capture] + [None] * self.DIM_STEPS
+        if capture is not None:
+            threading.Thread(target=self._make_dim_levels, args=(capture, self._dim_levels), daemon=True).start()
+        else:
+            self.canvas.itemconfigure("backdrop", image="")
+        self._backdrop_photo = None
+        self._dim_step = -1
+        self._shape_key = None
+        self._layout()
+        self._paint()
+        if self.content_shown:
+            tk.Misc.tkraise(self.content)
+        else:
+            tk.Misc.lower(self.content, self.canvas)
 
     def _remove(self) -> None:
         if self.removed:
@@ -1769,8 +1820,9 @@ class Sheet:
         self.removed = True
         self.reach.cancel()
         self.spread.cancel()
-        tk.Wm.wm_minsize(self.app, *self._size_limits[0])
-        tk.Wm.wm_maxsize(self.app, *self._size_limits[1])
+        if self._refresh_timer is not None:
+            self.app.after_cancel(self._refresh_timer)
+            self._refresh_timer = None
         self.content.destroy()
         self.canvas.destroy()
         self._dim_levels = []
