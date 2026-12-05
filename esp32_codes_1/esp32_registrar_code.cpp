@@ -15,9 +15,12 @@
  *   BluetoothSerial (ESP32 Arduino core)
  *
  * NFC card format:
- *   MIFARE Classic 1K/4K, writable, default Key A (FF FF FF FF FF FF).
+ *   NFC Forum Type 2 stickers (NXP MIFARE Ultralight / NTAG213 family,
+ *   ISO 14443-3A, SAK 0x00), writable, no key needed.
  *   Visitor fields are stored ON the card, not in a UID lookup table.
- *   Six data blocks are used: 4,5,6,8,9,10. Sector trailer blocks are avoided.
+ *   The 96-byte record uses user pages 4-27 (24 pages x 4 bytes); NTAG213
+ *   has user pages 4-39, so the lock/config pages after them are never touched.
+ *   Writing a card replaces any NDEF data on it.
  *   Card contents: USN/Roll No, name, department, year, visitor type.
  *
  * USB Serial registration command:
@@ -84,10 +87,14 @@ struct VisitorCard {
   uint8_t reserved[18];
 };
 #pragma pack(pop)
-static_assert(sizeof(VisitorCard) == 96, "VisitorCard must occupy six MIFARE data blocks");
+static_assert(sizeof(VisitorCard) == 96, "VisitorCard must occupy 24 Type 2 pages");
 
-static const byte CARD_BLOCKS[6] = {4, 5, 6, 8, 9, 10};
-MFRC522::MIFARE_Key defaultKey;
+// Type 2 tag layout: 4-byte pages; user memory starts at page 4.
+static constexpr byte CARD_FIRST_PAGE = 4;
+static constexpr byte CARD_PAGE_SIZE = 4;
+static constexpr byte CARD_PAGE_COUNT = sizeof(VisitorCard) / CARD_PAGE_SIZE;   // 24
+static constexpr byte CARD_READ_SIZE = 16;   // one READ returns 4 pages
+static_assert(sizeof(VisitorCard) % CARD_READ_SIZE == 0, "record must be whole 16-byte reads");
 
 struct RecentCard {
   String uid;
@@ -194,39 +201,35 @@ bool safeField(const String &s, size_t maxLen) {
   return true;
 }
 
-void stopCardCrypto() {
-  rfid.PCD_StopCrypto1();
-}
-
 // ------------------------------ NFC access --------------------------------
-bool authenticateBlock(byte block) {
-  MFRC522::StatusCode status = rfid.PCD_Authenticate(
-    MFRC522::PICC_CMD_MF_AUTH_KEY_A, block, &defaultKey, &(rfid.uid));
-  if (status != MFRC522::STATUS_OK) {
-    Serial.print(F("NFC authentication failed: "));
-    Serial.println(rfid.GetStatusCodeName(status));
+// The stickers are NFC Forum Type 2 (Ultralight/NTAG): no authentication,
+// READ returns 16 bytes (4 pages), WRITE stores one 4-byte page.
+bool isType2Tag() {
+  MFRC522::PICC_Type type = rfid.PICC_GetType(rfid.uid.sak);
+  if (type != MFRC522::PICC_TYPE_MIFARE_UL) {
+    Serial.print(F("Unsupported tag type: "));
+    Serial.println(rfid.PICC_GetTypeName(type));
+    Serial.println(F("Use NFC Forum Type 2 stickers (MIFARE Ultralight / NTAG213)."));
     return false;
   }
   return true;
 }
 
 bool readVisitorCard(VisitorCard &record) {
+  if (!isType2Tag()) return false;
   uint8_t *destination = reinterpret_cast<uint8_t *>(&record);
-  for (byte i = 0; i < 6; ++i) {
-    byte block = CARD_BLOCKS[i];
-    if (!authenticateBlock(block)) { stopCardCrypto(); return false; }
-    byte buffer[18];
+  for (byte offset = 0; offset < sizeof(VisitorCard); offset += CARD_READ_SIZE) {
+    byte page = CARD_FIRST_PAGE + offset / CARD_PAGE_SIZE;
+    byte buffer[18];   // 16 data bytes + 2 CRC bytes
     byte size = sizeof(buffer);
-    MFRC522::StatusCode status = rfid.MIFARE_Read(block, buffer, &size);
+    MFRC522::StatusCode status = rfid.MIFARE_Read(page, buffer, &size);
     if (status != MFRC522::STATUS_OK) {
       Serial.print(F("NFC read failed: "));
       Serial.println(rfid.GetStatusCodeName(status));
-      stopCardCrypto();
       return false;
     }
-    memcpy(destination + (i * 16), buffer, 16);
+    memcpy(destination + offset, buffer, CARD_READ_SIZE);
   }
-  stopCardCrypto();
 
   if (memcmp(record.magic, "LIBR", 4) != 0 || record.version != 1) return false;
   record.usn[16] = '\0';
@@ -239,22 +242,48 @@ bool readVisitorCard(VisitorCard &record) {
          safeField(record.visitorType, 12);
 }
 
+// Page 3 is the Capability Container; byte 2 is the data area size / 8
+// (0x12 = 144 bytes on NTAG213, 0x06 = 48 bytes on plain Ultralight).
+bool hasRoomForRecord() {
+  byte buffer[18];
+  byte size = sizeof(buffer);
+  if (rfid.MIFARE_Read(3, buffer, &size) != MFRC522::STATUS_OK) {
+    Serial.println(F("Could not read the sticker's size."));
+    return false;
+  }
+  uint16_t capacity = (uint16_t)buffer[2] * 8;
+  if (capacity < sizeof(VisitorCard)) {
+    Serial.print(F("Sticker too small: "));
+    Serial.print(capacity);
+    Serial.println(F(" bytes, need 96. Use NTAG213 or larger."));
+    return false;
+  }
+  return true;
+}
+
 bool writeVisitorCard(const VisitorCard &record) {
+  if (!isType2Tag() || !hasRoomForRecord()) return false;
   const uint8_t *source = reinterpret_cast<const uint8_t *>(&record);
-  for (byte i = 0; i < 6; ++i) {
-    byte block = CARD_BLOCKS[i];
-    if (!authenticateBlock(block)) { stopCardCrypto(); return false; }
-    byte buffer[16];
-    memcpy(buffer, source + (i * 16), 16);
-    MFRC522::StatusCode status = rfid.MIFARE_Write(block, buffer, 16);
+  for (byte i = 0; i < CARD_PAGE_COUNT; ++i) {
+    byte buffer[CARD_PAGE_SIZE];
+    memcpy(buffer, source + i * CARD_PAGE_SIZE, CARD_PAGE_SIZE);
+    MFRC522::StatusCode status =
+        rfid.MIFARE_Ultralight_Write(CARD_FIRST_PAGE + i, buffer, CARD_PAGE_SIZE);
     if (status != MFRC522::STATUS_OK) {
-      Serial.print(F("NFC write failed: "));
+      Serial.print(F("NFC write failed at page "));
+      Serial.print(CARD_FIRST_PAGE + i);
+      Serial.print(F(": "));
       Serial.println(rfid.GetStatusCodeName(status));
-      stopCardCrypto();
       return false;
     }
   }
-  stopCardCrypto();
+
+  // Read back and compare so a sticker pulled away mid-write is reported.
+  VisitorCard check{};
+  if (!readVisitorCard(check) || memcmp(&check, &record, sizeof(VisitorCard)) != 0) {
+    Serial.println(F("NFC verify failed: keep the sticker on the reader and write again."));
+    return false;
+  }
   return true;
 }
 
@@ -489,7 +518,7 @@ void writeCardFromSerial(const String &line) {
     Serial.println(F("Invalid field: check lengths and avoid | or newlines."));
     return;
   }
-  Serial.println(F("Present a writable MIFARE Classic card within 10 seconds..."));
+  Serial.println(F("Hold a writable NFC sticker (Type 2 / NTAG213) on the reader within 10 seconds..."));
   if (!waitForCard(10000)) {
     Serial.println(F("No card detected."));
     return;
@@ -504,7 +533,7 @@ void writeCardFromSerial(const String &line) {
   values[5].toCharArray(record.visitorType, sizeof(record.visitorType));
   bool ok = writeVisitorCard(record);
   finishCardSession();
-  Serial.println(ok ? F("Card registration successful.") : F("Card write failed. Check card type/key/permissions."));
+  Serial.println(ok ? F("Card registration successful.") : F("Card write failed. Check it is a writable Type 2 sticker (not read-only)."));
 }
 
 void pollUsbSerial() {
@@ -557,7 +586,6 @@ void setup() {
   Serial.println();
   Serial.println(F("Library Register ESP32 starting..."));
 
-  for (byte i = 0; i < 6; ++i) defaultKey.keyByte[i] = 0xFF;
 
   SPI.begin(18, 19, 23);
   pinMode(RFID_SS_PIN, OUTPUT);
