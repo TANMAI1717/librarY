@@ -4,7 +4,7 @@ Keep this file focused on widgets, callbacks, and user interaction.
 Business logic and file/serial operations are imported from the backend module.
 Run with: py library_register_gui.py
 
-Visual idea: macOS System Settings. A grey sidebar with small coloured icon
+Layout: a grey sidebar with small coloured icon
 squares and an accent-coloured selection; a content pane with a header card,
 white bordered form boxes, regular-size push buttons with the blue default
 button on the right, and a sheet that drops over the dimmed window for the
@@ -54,7 +54,7 @@ from library_register_backend import (
 )
 
 # ---------------------------------------------------------------------------
-# macOS-style tokens (light, dark). Text colours meet WCAG AA on their fills.
+# Colour tokens (light, dark). Text colours meet WCAG AA on their fills.
 # ---------------------------------------------------------------------------
 TOKENS: dict[str, tuple[str, str]] = {
     "sidebar": ("#E9E9EB", "#2A2A2C"),
@@ -105,14 +105,12 @@ WINDOWS_RESERVED_NAMES = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 
-# Inter (SIL OFL, see fonts/OFL-Inter.txt) stands in for SF Pro, which may
-# not be redistributed. On macOS the real system font is used instead.
+# UI font: Inter (SIL OFL, see fonts/OFL-Inter.txt), bundled in fonts/.
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
 UI_FAMILY = "Inter"
 SEMIBOLD_FAMILY = "Inter SemiBold"
 
-# Material Symbols Rounded (Google, Apache 2.0, see fonts/LICENSE-MaterialSymbols.txt),
-# cut down by fonts/make_symbols.py to the filled style and the icons below.
+# Icon font, built by fonts/make_symbols.py with only the icons below.
 SYMBOL_FAMILY = "Material Symbols Rounded Filled"
 SYMBOLS = {
     "sync": "\ue627",
@@ -200,7 +198,6 @@ def _motion_allowed() -> bool:
     """False when the system asks for less motion, or LIBRARY_REGISTER_NO_ANIMATION=1.
 
     Windows: Settings > Accessibility > Visual effects > Animation effects.
-    macOS: Accessibility > Display > Reduce motion.
     """
     if os.environ.get("LIBRARY_REGISTER_NO_ANIMATION", "") not in ("", "0"):
         return False
@@ -353,7 +350,7 @@ class Spring:
 # Building blocks
 # ---------------------------------------------------------------------------
 class Fonts:
-    """macOS text styles: body 13, callout 12, footnote 11."""
+    """Text styles: body 13, callout 12, footnote 11."""
 
     def __init__(self) -> None:
         self.window_title = _font(15, "semibold")
@@ -431,7 +428,7 @@ def icon_square(parent, fonts_: ctk.CTkFont, text: str, colour: str, size: int, 
 
 
 def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = False, width: int = 0) -> ctk.CTkButton:
-    """A macOS push button: grey bordered, or blue when it is the default."""
+    """A push button: grey bordered, or blue when it is the default."""
     if default:
         return ctk.CTkButton(
             parent,
@@ -539,7 +536,7 @@ class SidebarItem(ctk.CTkFrame):
 # Sheet
 # ---------------------------------------------------------------------------
 class Sheet:
-    """A document-modal sheet drawn inside the window, as on macOS.
+    """A modal sheet drawn inside the window.
 
     The window is captured and covered by a canvas that shows the capture.
     The capture dims while the sheet drops in from the top edge on a spring;
@@ -601,7 +598,7 @@ class Sheet:
 
     def _capture(self):
         """A picture of the window as it is now, or None to use a flat tint."""
-        if Image is None or sys.platform == "darwin":  # macOS needs screen-recording permission
+        if Image is None or sys.platform == "darwin":  # capture there needs screen-recording permission
             return None
         try:
             x, y = self.app.winfo_rootx(), self.app.winfo_rooty()
@@ -1179,7 +1176,7 @@ class LibraryRegisterApp(ctk.CTk):
             row=0, column=1, rowspan=2, padx=12
         )
 
-        # Actions, right-aligned with the default button last (macOS order).
+        # Actions, right-aligned with the default button last.
         actions = ctk.CTkFrame(page, fg_color="transparent")
         actions.grid(row=3, column=0, pady=(16, 0), sticky="e")
         col = 0
