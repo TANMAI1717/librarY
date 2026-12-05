@@ -2486,8 +2486,8 @@ class VisitsPage(ctk.CTkFrame):
     COLUMNS = (  # id, heading, width (the name takes the rest), anchor
         ("name", "Name", 0, "w"),
         ("usn", "USN / roll no", 116, "w"),
-        ("department", "Department", 96, "w"),
-        ("type", "Type", 92, "w"),
+        ("department", "Department", 118, "w"),
+        ("type", "Type", 104, "w"),
         ("in", "In", 56, "center"),
         ("out", "Out", 84, "center"),
     )
@@ -3290,7 +3290,7 @@ class LibraryRegisterApp(ctk.CTk):
         """Put ``page_number`` on screen and the other pages out of sight."""
         for num, frame in self.pages.items():
             if num == page_number:
-                tk.Place.place_configure(frame, x=0, y=0, width=0, relwidth=1, relheight=int(num == self.VISITS))
+                tk.Place.place_configure(frame, x=0, y=0, width=0, relwidth=1, relheight=1 if num == self.VISITS else "")
                 continue
             width = frame.master.winfo_width()
             if width > 1:
