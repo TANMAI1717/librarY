@@ -28,7 +28,7 @@ import serial
 from serial.tools import list_ports
 
 try:  # Optional, see the module docstring.
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageGrab, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageTk
 except ImportError:
     Image = None
 
@@ -517,17 +517,85 @@ class Box(ctk.CTkFrame):
         self.body.grid_columnconfigure(0, weight=1)
 
 
-def icon_square(parent, fonts_: ctk.CTkFont, text: str, colour: str, size: int, radius: int) -> ctk.CTkLabel:
-    return ctk.CTkLabel(
-        parent,
-        text=text,
-        font=fonts_,
-        width=size,
-        height=size,
-        corner_radius=radius,
-        fg_color=TOKENS[colour],
-        text_color=TOKENS["on_accent"],
-    )
+class IconTile(ctk.CTkLabel):
+    """A coloured rounded square with a white symbol on it."""
+
+    _pictures: dict[tuple, object] = {}
+
+    def __init__(
+        self, parent, fonts: Fonts, symbol: str, fallback: str, colour: str, size: int, radius: int, glyph: int
+    ) -> None:
+        self._tile_colour = colour
+        self._tile_spec = (symbol, fallback, size, radius, glyph)
+        self._faded: dict[tuple, ctk.CTkImage] = {}
+        if Image is None:
+            font = fonts.icon_large if size > 30 else fonts.icon_small
+            super().__init__(
+                parent,
+                text=fonts.symbol(symbol, fallback),
+                font=font,
+                width=size,
+                height=size,
+                corner_radius=radius,
+                fg_color=TOKENS[colour],
+                text_color=TOKENS["on_accent"],
+            )
+        else:
+            super().__init__(parent, text="", width=size, height=size, image=self._tile_image(colour))
+
+    def set_colour(self, colour: str) -> None:
+        if colour == self._tile_colour:
+            return
+        self._tile_colour = colour
+        if Image is None:
+            self.configure(fg_color=TOKENS[colour])
+        else:
+            self.configure(image=self._tile_image(colour))
+
+    def set_fade(self, level: float, background: tuple[str, str]) -> None:
+        """Show the tile ``level`` of the way in from ``background`` (0 to 1)."""
+        if Image is None:
+            self.configure(fg_color=_mix_pair(background, TOKENS[self._tile_colour], level))
+            return
+        if level >= 1:
+            self.configure(image=self._tile_image(self._tile_colour))
+            return
+        key = (self._tile_colour, level)
+        image = self._faded.get(key)
+        if image is None:
+            size = self._tile_spec[2]
+            pictures = []
+            for tone in TOKENS[self._tile_colour]:
+                picture = self._tile_picture(tone).resize((size * 3, size * 3), Image.LANCZOS)
+                picture.putalpha(picture.getchannel("A").point(lambda a: round(a * level)))
+                pictures.append(picture)
+            image = self._faded[key] = ctk.CTkImage(light_image=pictures[0], dark_image=pictures[1], size=(size, size))
+        self.configure(image=image)
+
+    def _tile_image(self, colour: str) -> ctk.CTkImage:
+        size = self._tile_spec[2]
+        light, dark = (self._tile_picture(tone) for tone in TOKENS[colour])
+        return ctk.CTkImage(light_image=light, dark_image=dark, size=(size, size))
+
+    def _tile_picture(self, tone: str):
+        symbol, fallback, size, radius, glyph = self._tile_spec
+        key = (*self._tile_spec, tone)
+        picture = IconTile._pictures.get(key)
+        if picture is not None:
+            return picture
+        k = 8
+        picture = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(picture)
+        draw.rounded_rectangle((0, 0, size * k - 1, size * k - 1), radius * k, fill=tone)
+        try:
+            font = ImageFont.truetype(str(FONT_DIR / "MaterialSymbolsRounded-Filled.ttf"), glyph * k)
+            text = SYMBOLS[symbol]
+        except (OSError, KeyError):
+            font, text = ImageFont.truetype(str(FONT_DIR / "Inter-Bold.ttf"), round(glyph * k * 0.62)), fallback
+        x0, y0, x1, y1 = draw.textbbox((0, 0), text, font=font)
+        draw.text(((size * k - (x1 - x0)) / 2 - x0, (size * k - (y1 - y0)) / 2 - y0), text, font=font, fill="#FFFFFF")
+        IconTile._pictures[key] = picture
+        return picture
 
 
 def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = False, width: int = 0) -> ctk.CTkButton:
@@ -567,7 +635,7 @@ class SidebarItem(ctk.CTkFrame):
     """A sidebar row: small icon square, title, trailing check when done.
     """
 
-    def __init__(self, parent, fonts: Fonts, title: str, icon_text: str, icon_colour: str, command) -> None:
+    def __init__(self, parent, fonts: Fonts, title: str, symbol: str, fallback: str, icon_colour: str, command) -> None:
         super().__init__(parent, fg_color=TOKENS["sidebar"], corner_radius=CONTROL_CORNER, height=32)
         self.command = command
         self.icon_colour = icon_colour
@@ -579,7 +647,7 @@ class SidebarItem(ctk.CTkFrame):
         self._selection = Spring(self, self._paint, response=0.26, damping=1.0, precision=0.004)
         self.grid_columnconfigure(1, weight=1)
 
-        self.icon = icon_square(self, fonts.icon_small, icon_text, icon_colour, 20, 5)
+        self.icon = IconTile(self, fonts, symbol, fallback, icon_colour, 20, 5, 15)
         self.icon.grid(row=0, column=0, padx=(8, 8), pady=6)
         self.title = ctk.CTkLabel(self, text=title, font=fonts.body, text_color=TOKENS["label"], anchor="w", height=20)
         self.title.grid(row=0, column=1, sticky="w")
@@ -620,7 +688,7 @@ class SidebarItem(ctk.CTkFrame):
     def set_state(self, *, enabled: bool, unlocked: bool, selected: bool, done: bool) -> None:
         self.enabled = enabled
         self.unlocked = unlocked
-        self.icon.configure(fg_color=TOKENS[self.icon_colour if unlocked else "icon_grey"])
+        self.icon.set_colour(self.icon_colour if unlocked else "icon_grey")
         self.check.configure(text=self.check_mark if done else "")
         if selected != self.selected:
             self.selected = selected
@@ -631,6 +699,82 @@ class SidebarItem(ctk.CTkFrame):
     def settle(self) -> None:
         """Finish any selection fade at once."""
         self._selection.set(1.0 if self.selected else 0.0)
+
+
+def _colour_pair(value) -> tuple[str, str]:
+    return (value, value) if isinstance(value, str) else (value[0], value[1])
+
+
+class FadeIn:
+    """Fades groups of widgets in from their background colour, each group a little after the one before."""
+
+    LEVELS = 24  # steps for text
+    COARSE = 8  # steps for icons and filled shapes
+
+    def __init__(self, groups: list[tuple[list[tk.Misc], tuple[str, str]]], stagger: float = 0.0) -> None:
+        self.stagger = stagger
+        self.backgrounds = [background for _widgets, background in groups]
+        self.groups = [[target for widget in widgets for target in self._targets(widget)] for widgets, _bg in groups]
+        self._shown: dict[int, float] = {}
+
+    @staticmethod
+    def _targets(widget: tk.Misc) -> list[tuple[tk.Misc, dict]]:
+        found, pending = [], [widget]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, IconTile):
+                found.append((item, {}))
+                continue
+            if isinstance(item, (ctk.CTkButton, ctk.CTkFrame)):
+                names = ("fg_color", "border_color", "text_color")
+            elif isinstance(item, ctk.CTkLabel):
+                names = ("text_color",)
+            else:
+                names = ()
+            options = {}
+            for name in names:
+                try:
+                    value = item.cget(name)
+                except (ValueError, tk.TclError):
+                    continue
+                if value is None or value == "transparent":
+                    continue
+                pair = _colour_pair(value)
+                if all(isinstance(c, str) and len(c) == 7 and c.startswith("#") for c in pair):
+                    options[name] = pair
+            if options:
+                found.append((item, options))
+            if isinstance(item, ctk.CTkFrame):
+                pending.extend(item.winfo_children())
+        return found
+
+    @property
+    def done(self) -> bool:
+        count = sum(len(targets) for targets in self.groups)
+        return len(self._shown) == count and all(level == 1 for level in self._shown.values())
+
+    def show(self, progress: float) -> None:
+        """Show everything ``progress`` of the way in (0 to 1)."""
+        span = 1 - self.stagger * (len(self.groups) - 1)
+        for index, targets in enumerate(self.groups):
+            background = self.backgrounds[index]
+            t = min(max((progress - index * self.stagger) / span, 0.0), 1.0)
+            for widget, options in targets:
+                steps = self.COARSE if isinstance(widget, (IconTile, ctk.CTkFrame, ctk.CTkButton)) else self.LEVELS
+                level = round(t * steps) / steps
+                if self._shown.get(id(widget)) == level:
+                    continue
+                self._shown[id(widget)] = level
+                try:
+                    if isinstance(widget, IconTile):
+                        widget.set_fade(level, background)
+                    else:
+                        widget.configure(**{
+                            name: value if level >= 1 else _mix_pair(background, value, level)
+                            for name, value in options.items()
+                        })
+                except tk.TclError:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -676,8 +820,10 @@ class Sheet:
         on_cancel: Callable[[], None],
         on_confirm: Callable[[], None],
         content: ctk.CTkFrame | None = None,
+        picture=None,
     ) -> None:
         self.app = app
+        self._picture = picture
         self.anchor = anchor
         self.on_cancel = on_cancel
         self.on_confirm = on_confirm
@@ -724,8 +870,8 @@ class Sheet:
         tk.Misc.lower(self.content, self.canvas)
         self._content_at: tuple[int, int] | None = None
 
-        self.reach = Spring(self.canvas, self._on_spring, response=0.36, damping=0.74)
-        self.spread = Spring(self.canvas, self._on_spring, response=0.40, damping=0.8)
+        self.reach = Spring(self.canvas, self._on_spring, response=0.38, damping=0.86)
+        self.spread = Spring(self.canvas, self._on_spring, response=0.42, damping=0.88)
         self.shaker = Spring(self.canvas, self._on_shake, response=0.16, damping=0.22, precision=0.3)
 
     @staticmethod
@@ -854,8 +1000,21 @@ class Sheet:
             self._content_at = at
             tk.Place.place_configure(self.content, x=at[0], y=at[1], width=self._px(self.WIDTH))
 
+    @staticmethod
+    def _wait_for_refresh() -> None:
+        """Wait for the next screen refresh on Windows."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.dwmapi.DwmFlush()
+            except Exception:
+                pass
+
     def _reveal(self) -> None:
         """Show the form."""
+        if self.snapshot is not None:
+            self._wait_for_refresh()
         self.content_shown = True
         tk.Misc.tkraise(self.content)
         _repaint_now(self.content)
@@ -1059,6 +1218,9 @@ class Sheet:
         self.body_h = self.content.winfo_reqheight() + 2 * inset
         self.margin = self._px(self.MARGIN)
         self._layout()
+        if self._picture is not None and self._picture.size == (self._px(self.WIDTH), self.content.winfo_reqheight()):
+            self.snapshot = self._picture  # shown while the sheet opens
+        self._picture = None
 
         self._size_limits = (tk.Wm.wm_minsize(self.app), tk.Wm.wm_maxsize(self.app))
         size = (self.app.winfo_width(), self.app.winfo_height())
@@ -1093,6 +1255,7 @@ class Sheet:
             self.snapshot = self._grab_content()
             self.content_shown = False
             self._paint()
+            self._wait_for_refresh()
             tk.Misc.lower(self.content, self.canvas)
             x, y = self.content.winfo_x(), self.content.winfo_y()
             _repaint_now(self.canvas, (x, y, self.content.winfo_width(), self.content.winfo_height()))
@@ -1161,10 +1324,27 @@ class ReportSheet:
             (var, var.trace_add("write", lambda *_args: self._clear_error()))
             for var in (self.start_var, self.end_var, self.name_var)
         ]
+        saved = self.app.report_picture
+        picture = saved[1] if saved is not None and saved[0] == self._picture_key() else None
         self.sheet = Sheet(
-            self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self._handle_submit, content=self.content
+            self.app,
+            anchor=anchor,
+            on_cancel=self.cancel,
+            on_confirm=self._handle_submit,
+            content=self.content,
+            picture=picture,
         )
         self.sheet.present(focus=self.start_entry)
+
+    def _picture_key(self) -> tuple:
+        values = (self.start_var.get(), self.end_var.get(), self.name_var.get())
+        return (*values, _is_dark(), ctk.ScalingTracker.get_widget_scaling(self.app))
+
+    def _start_focused(self) -> bool:
+        try:
+            return str(self.app.focus_get()).startswith(str(self.start_entry))
+        except (KeyError, tk.TclError):
+            return False
 
     def cancel(self) -> None:
         if self.sheet is not None:
@@ -1174,7 +1354,13 @@ class ReportSheet:
         for var, name in self._traces:
             var.trace_remove("write", name)
         self._traces = []
+        for button in self.buttons:
+            button._on_leave()
+        unchanged = self.message.cget("text") == self.NOTE and self._start_focused()
+        key = self._picture_key()
         self.sheet.dismiss(then=then)
+        if unchanged and self.sheet.snapshot is not None:
+            self.app.report_picture = (key, self.sheet.snapshot)
 
     def _field(self, cell, row: int, label: str, var, placeholder: str, width: int, separator: bool) -> ctk.CTkEntry:
         ctk.CTkLabel(cell, text=label, font=self.fonts.body, text_color=TOKENS["label"], anchor="w").grid(
@@ -1241,8 +1427,12 @@ class ReportSheet:
 
         buttons = ctk.CTkFrame(body, fg_color="transparent")
         buttons.grid(row=4, column=0, padx=20, pady=(6, 18), sticky="e")
-        push_button(buttons, f, "Cancel", self.cancel, width=90).grid(row=0, column=0, padx=(0, 10))
-        push_button(buttons, f, "Create", self._handle_submit, default=True, width=90).grid(row=0, column=1)
+        self.buttons = (
+            push_button(buttons, f, "Cancel", self.cancel, width=90),
+            push_button(buttons, f, "Create", self._handle_submit, default=True, width=90),
+        )
+        self.buttons[0].grid(row=0, column=0, padx=(0, 10))
+        self.buttons[1].grid(row=0, column=1)
 
     def _clear_error(self) -> None:
         self.message.configure(text=self.NOTE, text_color=TOKENS["secondary"])
@@ -1321,7 +1511,7 @@ class ReportSheet:
 class LibraryRegisterApp(ctk.CTk):
     """Main CustomTkinter application window for the Library Register workflow."""
 
-    PAGE_SHIFT = 36  # how far a page slides in from, logical px
+    PAGE_SWAP = 0.28  # when the old page's content has faded and the new page's starts
 
     STEPS = {  # title, icon colour, symbol
         1: ("Sync visits", "icon_blue", "sync"),
@@ -1353,6 +1543,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.is_busy = False
         self.report_sheet: ReportSheet | None = None
         self._next_report_sheet: ReportSheet | None = None
+        self.report_picture: tuple | None = None
         self.status_level = ""
 
         self.fonts = Fonts()
@@ -1415,8 +1606,7 @@ class LibraryRegisterApp(ctk.CTk):
         steps.grid(row=3, column=0, padx=10, sticky="ew")
         steps.grid_columnconfigure(0, weight=1)
         for index, (step, (label, colour, symbol)) in enumerate(self.STEPS.items()):
-            icon = f.symbol(symbol, str(step))
-            item = SidebarItem(steps, f, label, icon, colour, lambda n=step: self._on_step_clicked(n))
+            item = SidebarItem(steps, f, label, symbol, str(step), colour, lambda n=step: self._on_step_clicked(n))
             item.grid(row=index, column=0, pady=1, sticky="ew")
             self.sidebar_items[step] = item
 
@@ -1456,7 +1646,12 @@ class LibraryRegisterApp(ctk.CTk):
 
         page_area = ctk.CTkFrame(holder, fg_color="transparent", corner_radius=0)
         page_area.grid(row=0, column=0, sticky="nsew")
-        self._page_slide = Spring(self, self._place_page, response=0.42, damping=0.86, precision=0.003)
+        self._page_reveal = Spring(self, self._place_page, response=0.38, damping=1.0, precision=0.002)
+        self._page_groups: dict[int, list] = {}
+        self._descriptions: list[ctk.CTkLabel] = []
+        self._page_shown: int | None = None
+        self._page_out: FadeIn | None = None
+        self._page_in: FadeIn | None = None
 
         self.pages[1] = self._build_page(
             page_area,
@@ -1492,6 +1687,11 @@ class LibraryRegisterApp(ctk.CTk):
             folder=RECORD_DIR,
             primary=("New Report…", self.open_report_popup),
         )
+        # Same header height on every page.
+        self.update_idletasks()
+        tallest = max(label.winfo_reqheight() for label in self._descriptions)
+        for label in self._descriptions:
+            label.configure(height=math.ceil(tallest / ctk.ScalingTracker.get_widget_scaling(self)))
 
         self._build_status(holder)
 
@@ -1516,26 +1716,25 @@ class LibraryRegisterApp(ctk.CTk):
         header.body.grid_columnconfigure(0, weight=0)
         header.body.grid_columnconfigure(1, weight=1)
         _, colour, symbol = self.STEPS[step]
-        icon_square(header.body, f.icon_large, f.symbol(symbol, str(step)), colour, 48, 11).grid(
-            row=0, column=0, rowspan=2, padx=(12, 14), pady=12, sticky="n"
-        )
-        ctk.CTkLabel(header.body, text=title, font=f.pane_title, text_color=TOKENS["label"], anchor="w").grid(
-            row=0, column=1, padx=(0, 12), pady=(12, 2), sticky="w"
-        )
-        ctk.CTkLabel(
+        icon = IconTile(header.body, f, symbol, str(step), colour, 48, 11, 32)
+        icon.grid(row=0, column=0, rowspan=2, padx=(12, 14), pady=12, sticky="n")
+        title_label = ctk.CTkLabel(header.body, text=title, font=f.pane_title, text_color=TOKENS["label"], anchor="w")
+        title_label.grid(row=0, column=1, padx=(0, 12), pady=(12, 2), sticky="w")
+        description_label = ctk.CTkLabel(
             header.body,
             text=description,
             font=f.callout,
             text_color=TOKENS["secondary"],
-            anchor="w",
+            anchor="nw",
             justify="left",
             wraplength=CONTENT_WIDTH - 120,
-        ).grid(row=1, column=1, padx=(0, 12), pady=(0, 12), sticky="w")
+        )
+        description_label.grid(row=1, column=1, padx=(0, 12), pady=(0, 12), sticky="nw")
+        self._descriptions.append(description_label)
 
         # Folder box: label, path, Open Folder button.
-        ctk.CTkLabel(page, text="Folder", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
-            row=1, column=0, padx=4, pady=(22, 6), sticky="w"
-        )
+        folder_label = ctk.CTkLabel(page, text="Folder", font=f.headline, text_color=TOKENS["label"], anchor="w")
+        folder_label.grid(row=1, column=0, padx=4, pady=(22, 6), sticky="w")
         folder_box = Box(page)
         folder_box.grid(row=2, column=0, sticky="ew")
         folder_box.body.grid_columnconfigure(0, weight=1)
@@ -1574,6 +1773,11 @@ class LibraryRegisterApp(ctk.CTk):
         self.default_buttons.append(primary_btn)
         self.primary_buttons[step] = primary_btn
 
+        self._page_groups[step] = [
+            ([icon, title_label, description_label], TOKENS["box"]),
+            ([path_label], TOKENS["box"]),
+            (list(actions.winfo_children()), TOKENS["content"]),
+        ]
         return page
 
     def _build_status(self, parent: ctk.CTkFrame) -> None:
@@ -1616,6 +1820,7 @@ class LibraryRegisterApp(ctk.CTk):
     # State & Navigation Helpers
     # ------------------------------------------------------------------
     def _set_busy(self, busy: bool) -> None:
+        self._finish_page_change()
         self.is_busy = busy
         state = "disabled" if busy else "normal"
         for btn in self.action_buttons:
@@ -1660,20 +1865,52 @@ class LibraryRegisterApp(ctk.CTk):
 
     def show_page(self, page_number: int, animate: bool = True) -> None:
         """Show a step's page."""
-        previous = self.current_step
+        self._finish_page_change()
+        previous = self._page_shown
         self.current_step = page_number
-        for num, frame in self.pages.items():
-            if num != page_number:
-                frame.place_forget()
-        if animate and page_number != previous:
-            self._page_slide.set(1.0 if page_number > previous else -1.0)
-            self._page_slide.animate_to(0.0)
-        elif page_number != previous or not self._page_slide.running:
-            self._page_slide.set(0.0)
+        if animate and previous is not None and page_number != previous and Spring.enabled:
+            self._page_out = FadeIn(self._page_groups[previous])
+            self._page_in = FadeIn(self._page_groups[page_number], stagger=0.1)
+            self._page_in.show(0.0)
+            self._page_reveal.set(0.0)
+            self._page_reveal.animate_to(1.0, on_done=self._finish_page_change)
+        else:
+            self._put_page(page_number)
         self._refresh_stepper_styles()
 
-    def _place_page(self, offset: float) -> None:
-        self.pages[self.current_step].place(x=round(offset * self.PAGE_SHIFT), y=0, relwidth=1)
+    def _put_page(self, page_number: int) -> None:
+        """Put ``page_number`` on screen and the other pages out of sight."""
+        for num, frame in self.pages.items():
+            if num == page_number:
+                tk.Place.place_configure(frame, x=0, y=0, width=0, relwidth=1)
+                continue
+            width = frame.master.winfo_width()
+            if width > 1:
+                tk.Place.place_configure(frame, x=-20000, y=0, width=width, relwidth=0)
+            else:
+                tk.Place.place_configure(frame, x=-20000, y=0, width=0, relwidth=1)
+        self._page_shown = page_number
+
+    def _place_page(self, progress: float) -> None:
+        if self._page_out is None or self._page_in is None:
+            return
+        if progress < self.PAGE_SWAP:
+            self._page_out.show(1 - progress / self.PAGE_SWAP)
+            return
+        if self._page_shown != self.current_step:
+            self._put_page(self.current_step)
+        self._page_in.show((progress - self.PAGE_SWAP) / (1 - self.PAGE_SWAP))
+
+    def _finish_page_change(self) -> None:
+        """Complete a page change that is still fading."""
+        self._page_reveal.cancel()
+        if self._page_out is not None:
+            self._page_out.show(1.0)
+        if self._page_shown != self.current_step:
+            self._put_page(self.current_step)
+        if self._page_in is not None:
+            self._page_in.show(1.0)
+        self._page_out = self._page_in = None
 
     def _refresh_stepper_styles(self) -> None:
         unlocked = {1: True, 2: self.synced, 3: self.converted}
