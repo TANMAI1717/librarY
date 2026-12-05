@@ -35,6 +35,9 @@ ICONS = {  # name: codepoint
     "warning": 0xE002,
     "error": 0xE000,
     "event_busy": 0xE615,
+    "groups": 0xF233,
+    "chevron_left": 0xE5CB,
+    "chevron_right": 0xE5CC,
 }
 OUTPUT = Path(__file__).resolve().parent / "MaterialSymbolsRounded-Filled.ttf"
 

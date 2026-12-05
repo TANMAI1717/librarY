@@ -21,7 +21,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -46,7 +46,9 @@ from library_register_backend import (
     DeviceProtocol,
     build_statistics_report,
     convert_all_daily_csvs,
+    normalise_type,
     parse_daily_filename,
+    safe_csv_rows,
     sync_remote_csvs,
 )
 
@@ -84,6 +86,10 @@ TOKENS: dict[str, tuple[str, str]] = {
     "icon_orange": ("#FF9500", "#FF9F0A"),
     "icon_grey": ("#AEAEB2", "#636366"),
     "icon_red": ("#FF3B30", "#FF453A"),
+    "icon_indigo": ("#5856D6", "#5E5CE6"),
+    # Visits table.
+    "row_stripe": ("#F7F7F9", "#2D2D2F"),
+    "row_hover": ("#EDEDF0", "#353538"),
     # Segmented choices in a sheet.
     "segment_track": ("#E3E3E6", "#2A2A2C"),
     "segment_hover": ("#D8D8DC", "#323234"),
@@ -126,6 +132,9 @@ SYMBOLS = {
     "warning": "\ue002",
     "error": "\ue000",
     "event_busy": "\ue615",
+    "groups": "\uf233",
+    "chevron_left": "\ue5cb",
+    "chevron_right": "\ue5cc",
 }
 
 BOX_CORNER = 10
@@ -1118,6 +1127,11 @@ class LaunchScreen:
         for row, title in enumerate((64, 95, 82)):
             top = 145 + 34 * row
             bars += [("sidebar", 18, top + 6, 20, 20, 5), ("sidebar", 46, top + 12, title, 8, 4)]
+        bars += [  # View heading and its row
+            ("sidebar", 20, 272, 28, 7, 3.5),
+            ("sidebar", 18, 300, 20, 20, 5),
+            ("sidebar", 46, 306, 44, 8, 4),
+        ]
         line = min(440, box_width - 100)
         bars += [
             ("sidebar", 18, height - 38, 20, 20, 5),
@@ -2237,6 +2251,480 @@ class SettingsSheet:
 
 
 # ---------------------------------------------------------------------------
+# Visits
+# ---------------------------------------------------------------------------
+VISITOR_TYPES = {"FA": "Faculty", "ST": "Student", "NT": "Non-teaching"}
+
+
+def _short_time(value: str) -> str:
+    """'09:41:07' as '09:41'."""
+    return value[:5] if re.fullmatch(r"\d{2}:\d{2}(:\d{2})?", value) else value
+
+
+def _day_name(day: date) -> str:
+    return f"{day:%a} {day.day} {day:%b %Y}"
+
+
+class VisitsTable(ctk.CTkFrame):
+    """A scrolling list of visits with fixed headings; the list fades out where more is hidden."""
+
+    ROW = 28  # row height in points
+    FADE = 28  # height of the fade at each edge, in points
+    LEVELS = 8  # steps the fade takes to appear as the list moves away from an edge
+
+    def __init__(self, parent, columns: tuple, fonts: Fonts) -> None:
+        super().__init__(parent, fg_color="transparent", corner_radius=0)
+        self.columns = columns
+        self.rows: list[tuple[str, ...]] = []
+        self.hovered: int | None = None
+        self._fades: dict[tuple, object] = {}
+        self._redraw_timer: str | None = None
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        family = _ui_family()
+        self._font = tkinter.font.Font(family=family)
+        if family == UI_FAMILY and SEMIBOLD_FAMILY in _families():
+            self._heading_font = tkinter.font.Font(family=SEMIBOLD_FAMILY)
+        else:
+            self._heading_font = tkinter.font.Font(family=family, weight="bold")
+
+        self.head = tk.Canvas(self, highlightthickness=0, bd=0)
+        self.head.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.rule = Hairline(self)
+        self.rule.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
+        self.canvas.grid(row=2, column=0, sticky="nsew")
+        self.scrollbar = ctk.CTkScrollbar(
+            self,
+            command=self.canvas.yview,
+            width=12,
+            fg_color="transparent",
+            button_color=TOKENS["push_border"],
+            button_hover_color=TOKENS["tertiary"],
+        )
+        self.scrollbar.grid(row=2, column=1, padx=(2, 0), sticky="ns")
+        self.canvas.configure(yscrollcommand=self._scrolled)
+
+        self.canvas.bind("<Configure>", lambda _e: self._schedule_redraw(), add="+")
+        self.canvas.bind("<Motion>", self._hover, add="+")
+        self.canvas.bind("<Leave>", lambda _e: self._set_hover(None), add="+")
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.canvas.bind(sequence, self._wheel, add="+")
+        self.restyle()
+        ctk.AppearanceModeTracker.add(self.restyle, self)
+        self.bind("<Destroy>", lambda _e: ctk.AppearanceModeTracker.remove(self.restyle), add="+")
+
+    # -- look -------------------------------------------------------------
+    def restyle(self, _mode=None) -> None:
+        """Colours and sizes, which follow the appearance and the display size."""
+        scale = ctk.ScalingTracker.get_widget_scaling(self)
+        self._font.configure(size=-round(13 * scale))
+        self._heading_font.configure(size=-round(11 * scale))
+        self.row_height = round(self.ROW * scale)
+        self.fade_height = round(self.FADE * scale)
+        self.canvas.configure(bg=_pick(TOKENS["box"]), yscrollincrement=self.row_height)
+        self.head.configure(bg=_pick(TOKENS["box"]), height=round(26 * scale))
+        self._fades.clear()
+        self._redraw()
+
+    def set_rows(self, rows: list[tuple[str, ...]]) -> None:
+        self.rows = rows
+        self.hovered = None
+        self.canvas.yview_moveto(0)
+        self._redraw()
+
+    def _layout(self, width: int) -> list[tuple[int, int, str]]:
+        """Each column's left edge, width and anchor; the first column takes the room left over."""
+        scale = ctk.ScalingTracker.get_widget_scaling(self)
+        pad = round(10 * scale)
+        fixed = sum(round(w * scale) for _c, _h, w, _a in self.columns if w)
+        x, spans = pad, []
+        for _column, _heading, w, anchor in self.columns:
+            span = round(w * scale) if w else max(round(110 * scale), width - fixed - 2 * pad)
+            spans.append((x, span, anchor))
+            x += span
+        return spans
+
+    def _fit(self, text: str, width: int, font: tkinter.font.Font) -> str:
+        """``text`` shortened with an ellipsis to fit ``width``."""
+        if font.measure(text) <= width:
+            return text
+        while text and font.measure(text + "…") > width:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def _schedule_redraw(self) -> None:
+        if self._redraw_timer is None:
+            self._redraw_timer = self.after(30, self._redraw)
+
+    def _redraw(self) -> None:
+        if self._redraw_timer is not None:
+            self.after_cancel(self._redraw_timer)
+            self._redraw_timer = None
+        canvas, head = self.canvas, self.head
+        width = canvas.winfo_width()
+        if width < 2:
+            return
+        scale = ctk.ScalingTracker.get_widget_scaling(self)
+        inset = round(6 * scale)
+        spans = self._layout(width)
+        label, secondary = _pick(TOKENS["label"]), _pick(TOKENS["secondary"])
+
+        head.delete("all")
+        middle = head.winfo_reqheight() / 2
+        for (x, span, anchor), (_c, heading, _w, _a) in zip(spans, self.columns):
+            gap = span - inset * 2
+            tx = x + span / 2 if anchor == "center" else x
+            head.create_text(tx, middle, text=self._fit(heading, gap, self._heading_font), fill=secondary,
+                             font=self._heading_font, anchor="center" if anchor == "center" else "w")
+
+        canvas.delete("all")
+        stripe = _pick(TOKENS["row_stripe"])
+        rh = self.row_height
+        for index, row in enumerate(self.rows):
+            top = index * rh
+            canvas.create_rectangle(inset, top, width - inset, top + rh, width=0,
+                                    fill=stripe if index % 2 else _pick(TOKENS["box"]), tags=("fill", f"r{index}"))
+            for (x, span, anchor), value in zip(spans, row):
+                tx = x + span / 2 if anchor == "center" else x
+                canvas.create_text(tx, top + rh / 2, text=self._fit(value, span - inset * 2, self._font), fill=label,
+                                   font=self._font, anchor="center" if anchor == "center" else "w")
+        canvas.configure(scrollregion=(0, 0, width, max(len(self.rows) * rh, 1)))
+        if self.hovered is not None:
+            self._paint_row(self.hovered, True)
+        self._place_fades()
+
+    # -- fades ------------------------------------------------------------
+    def _fade_picture(self, level: int, bottom: bool):
+        """The box colour fading to clear, ``level`` of LEVELS strong."""
+        width = self.canvas.winfo_width()
+        key = (level, bottom, width, _pick(TOKENS["box"]))
+        picture = self._fades.get(key)
+        if picture is None:
+            height = self.fade_height
+            colour = tuple(int(_pick(TOKENS["box"])[i:i + 2], 16) for i in (1, 3, 5))
+            strength = level / self.LEVELS
+            column = Image.new("RGBA", (1, height))
+            for y in range(height):
+                t = (y if bottom else height - 1 - y) / max(1, height - 1)
+                column.putpixel((0, y), (*colour, round(255 * strength * t * t * (3 - 2 * t))))
+            picture = self._fades[key] = ImageTk.PhotoImage(column.resize((width, height)), master=self.canvas)
+        return picture
+
+    def _place_fades(self) -> None:
+        canvas = self.canvas
+        canvas.delete("fade")
+        if Image is None or not self.rows:
+            return
+        view_top = canvas.canvasy(0)
+        view_height = canvas.winfo_height()
+        hidden_above = view_top
+        hidden_below = len(self.rows) * self.row_height - (view_top + view_height)
+        for hidden, bottom in ((hidden_above, False), (hidden_below, True)):
+            level = min(self.LEVELS, math.ceil(max(0.0, hidden) / self.fade_height * self.LEVELS))
+            if level <= 0:
+                continue
+            y = view_top + view_height - self.fade_height if bottom else view_top
+            canvas.create_image(0, y, image=self._fade_picture(level, bottom), anchor="nw", tags=("fade",))
+
+    def _scrolled(self, first: str, last: str) -> None:
+        self.scrollbar.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            self.scrollbar.grid_remove()
+        else:
+            self.scrollbar.grid()
+        self._place_fades()
+
+    # -- input ------------------------------------------------------------
+    def _wheel(self, event) -> str:
+        if event.num == 4 or getattr(event, "delta", 0) > 0:
+            self.canvas.yview_scroll(-1, "units")
+        else:
+            self.canvas.yview_scroll(1, "units")
+        self._hover(event)
+        return "break"
+
+    def _hover(self, event) -> None:
+        index = int(self.canvas.canvasy(event.y) // self.row_height)
+        self._set_hover(index if 0 <= index < len(self.rows) else None)
+
+    def _set_hover(self, index: int | None) -> None:
+        if index == self.hovered:
+            return
+        if self.hovered is not None:
+            self._paint_row(self.hovered, False)
+        self.hovered = index
+        if index is not None:
+            self._paint_row(index, True)
+
+    def _paint_row(self, index: int, hovered: bool) -> None:
+        resting = _pick(TOKENS["row_stripe"]) if index % 2 else _pick(TOKENS["box"])
+        colour = _pick(TOKENS["row_hover"]) if hovered else resting
+        self.canvas.itemconfigure(f"r{index}", fill=colour)
+
+
+class VisitsPage(ctk.CTkFrame):
+    """Visits synced from the reader: today's, or any earlier day's."""
+
+    COLUMNS = (  # id, heading, width (the name takes the rest), anchor
+        ("name", "Name", 0, "w"),
+        ("usn", "USN / roll no", 116, "w"),
+        ("department", "Department", 96, "w"),
+        ("type", "Type", 92, "w"),
+        ("in", "In", 56, "center"),
+        ("out", "Out", 84, "center"),
+    )
+
+    def __init__(self, parent, app: LibraryRegisterApp) -> None:
+        super().__init__(parent, fg_color="transparent")
+        self.app = app
+        f = app.fonts
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(3, weight=1)
+        self.days: dict[date, Path] = {}
+        self.day: date | None = None  # the day History shows
+        self.problem: Notice | None = None
+
+        self.header = app._build_header(
+            self,
+            "icon_indigo",
+            "groups",
+            "V",
+            "Visits",
+            "Who came in and when, from the visits synced to this PC. Today shows who is still "
+            "in the library; History looks back at any day.",
+        )
+
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=1, column=0, pady=(20, 0), sticky="ew")
+        bar.grid_columnconfigure(1, weight=1)
+        self.tabs = ctk.CTkSegmentedButton(
+            bar,
+            values=["Today", "History"],
+            command=lambda _value: self.show(),
+            font=f.callout,
+            width=180,
+            height=26,
+            dynamic_resizing=False,
+            corner_radius=CONTROL_CORNER,
+            fg_color=TOKENS["segment_track"],
+            unselected_color=TOKENS["segment_track"],
+            unselected_hover_color=TOKENS["segment_hover"],
+            selected_color=TOKENS["segment_selected"],
+            selected_hover_color=TOKENS["segment_selected"],
+            text_color=TOKENS["label"],
+        )
+        self.tabs.grid_columnconfigure((0, 1), weight=1, uniform="segment")
+        self.tabs.set("Today")
+        self.tabs.grid(row=0, column=0, sticky="w")
+
+        self.nav = ctk.CTkFrame(bar, fg_color="transparent")
+        self.nav.grid(row=0, column=1, padx=12)
+        self.earlier = self._arrow(self.nav, f, "chevron_left", "<", -1)
+        self.earlier.grid(row=0, column=0)
+        self.day_label = ctk.CTkLabel(self.nav, text="", font=f.headline, text_color=TOKENS["label"], width=130)
+        self.day_label.grid(row=0, column=1, padx=6)
+        self.later = self._arrow(self.nav, f, "chevron_right", ">", 1)
+        self.later.grid(row=0, column=2)
+        self.nav.grid_remove()
+
+        self.search = ctk.CTkEntry(
+            bar,
+            font=f.body,
+            width=190,
+            height=26,
+            corner_radius=CONTROL_CORNER,
+            border_width=1,
+            border_color=TOKENS["field_border"],
+            fg_color=TOKENS["box"],
+            text_color=TOKENS["label"],
+            placeholder_text="Search name or USN",
+            placeholder_text_color=TOKENS["tertiary"],
+        )
+        self.search.grid(row=0, column=2, sticky="e")
+        self.search.bind("<KeyRelease>", lambda _e: self._search_changed(), add="+")
+        self._searched = ""
+
+        self.summary = ctk.CTkLabel(self, text="", font=f.callout, text_color=TOKENS["secondary"], anchor="w")
+        self.summary.grid(row=2, column=0, padx=4, pady=(12, 6), sticky="w")
+
+        self.table_box = Box(self)
+        self.table_box.grid(row=3, column=0, sticky="nsew")
+        self.table_box.grid_rowconfigure(0, weight=1)
+        self.table_box.body.grid(sticky="nsew")
+        self.table_box.body.grid_rowconfigure(0, weight=1)
+        self.table = VisitsTable(self.table_box.body, self.COLUMNS, f)
+        self.table.grid(row=0, column=0, padx=0, pady=(2, 6), sticky="nsew")
+
+    def _arrow(self, parent, f: Fonts, symbol: str, fallback: str, step: int) -> ctk.CTkButton:
+        return ctk.CTkButton(
+            parent,
+            text=f.symbol(symbol, fallback),
+            font=f.icon_small,
+            width=28,
+            height=26,
+            corner_radius=CONTROL_CORNER,
+            border_width=1,
+            border_color=TOKENS["push_border"],
+            fg_color=TOKENS["push"],
+            hover_color=TOKENS["push_hover"],
+            text_color=TOKENS["label"],
+            text_color_disabled=TOKENS["tertiary"],
+            command=lambda: self._move(step),
+        )
+
+    def groups(self) -> list[tuple[list[tk.Misc], tuple[str, str]]]:
+        """What fades in when the page is shown."""
+        return [
+            (self.header, TOKENS["box"]),
+            ([self.tabs, self.nav, self.search, self.summary], TOKENS["content"]),
+        ]
+
+    def restyle(self) -> None:
+        self.table.restyle()
+
+    # -- data -------------------------------------------------------------
+    def refresh(self) -> None:
+        """Look for visit files again and show the chosen day."""
+        days = {}
+        for path in RAW_DIR.glob("*.csv"):
+            day = parse_daily_filename(path.name)
+            if day is not None:
+                days[day] = path
+        self.days = dict(sorted(days.items()))
+        if self.day not in self.days:
+            self.day = next(reversed(self.days), None)
+        self.show()
+
+    def _search_changed(self) -> None:
+        if self.search.get() != self._searched:
+            self._searched = self.search.get()
+            self.show()
+
+    def _move(self, step: int) -> None:
+        """Show the day with visits before (-1) or after (1) the one shown."""
+        days = list(self.days)
+        if self.day in days:
+            index = days.index(self.day) + step
+            if 0 <= index < len(days):
+                self.day = days[index]
+                self.show()
+
+    def show(self) -> None:
+        today = self.tabs.get() == "Today"
+        day = date.today() if today else self.day
+        self._show_nav(today)
+        self.table.set_rows([])
+        self.summary.configure(text="")
+
+        if not self.days:
+            self._problem(
+                symbol="inbox",
+                colour="icon_grey",
+                title="No visits synced yet",
+                body="Visits show here after they're synced from the reader.",
+                action=("Open Sync Visits", lambda: self.app._on_step_clicked(1)),
+            )
+            return
+        path = self.days.get(day) if day else None
+        if path is None:
+            self._problem(
+                symbol="event_busy",
+                colour="icon_grey",
+                title="No visits synced for today",
+                body="Visits tapped today show here after the next sync. Earlier days are under History.",
+                action=("Open Sync Visits", lambda: self.app._on_step_clicked(1)),
+            )
+            return
+        try:
+            rows = safe_csv_rows(path)
+        except (OSError, ValueError) as exc:
+            self._problem(
+                symbol="warning",
+                colour="icon_orange",
+                title="This day's visit file can't be read",
+                body="Sync again to replace it, or check the file in the visits folder.",
+                details=f"Details: {exc}",
+                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+            )
+            return
+
+        rows.sort(key=lambda row: row["in_time"], reverse=True)
+        words = self.search.get().strip().lower().split()
+        shown = [
+            row for row in rows
+            if all(word in f'{row["name"]} {row["roll no/usn no"]} {row["department"]}'.lower() for word in words)
+        ]
+        count = len(rows)
+        visits = f"{count} visit{'' if count == 1 else 's'}"
+        if today:
+            inside = sum(1 for row in rows if not row["out_time"])
+            synced = datetime.fromtimestamp(path.stat().st_mtime)
+            summary = f"{visits} today, {inside} still in the library. Last synced at {synced:%H:%M}."
+        else:
+            summary = f"{visits} on {_day_name(day)}."
+        if words:
+            summary = f"{len(shown)} of {count} match. " + summary
+        self.summary.configure(text=summary)
+
+        if not rows:
+            self._problem(
+                symbol="event_busy",
+                colour="icon_grey",
+                title="No visits on this day",
+                body="The reader saved a file for this day, but no one tapped in.",
+            )
+            return
+        if not shown:
+            self._problem(
+                symbol="inbox",
+                colour="icon_grey",
+                title=f"No visits match “{self.search.get().strip()}”",
+                body="Try part of a name, a USN or a department.",
+            )
+            return
+        self._clear_problem()
+        still_in = "In library" if day == date.today() else "No tap-out"
+        self.table.set_rows([
+            (
+                row["name"],
+                row["roll no/usn no"],
+                row["department"],
+                VISITOR_TYPES.get(normalise_type(row["visitor_type"]), row["visitor_type"]),
+                _short_time(row["in_time"]),
+                _short_time(row["out_time"]) or still_in,
+            )
+            for row in shown
+        ])
+
+    def _show_nav(self, today: bool) -> None:
+        if today or self.day is None:
+            self.nav.grid_remove()
+            return
+        self.nav.grid()
+        days = list(self.days)
+        index = days.index(self.day)
+        self.day_label.configure(text=_day_name(self.day))
+        self.earlier.configure(state="normal" if index > 0 else "disabled")
+        self.later.configure(state="normal" if index < len(days) - 1 else "disabled")
+
+    def _problem(self, **notice) -> None:
+        """Say why there's nothing to list, in place of the table."""
+        self._clear_problem(keep_hidden=True)
+        self.table_box.grid_remove()
+        self.problem = Notice(self, self.app.fonts, **notice)
+        self.problem.grid(row=3, column=0, sticky="new")
+
+    def _clear_problem(self, keep_hidden: bool = False) -> None:
+        if self.problem is not None:
+            self.problem.destroy()
+            self.problem = None
+        if not keep_hidden:
+            self.table_box.grid()
+
+
+# ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
 class LibraryRegisterApp(ctk.CTk):
@@ -2244,6 +2732,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     PAGE_SWAP = 0.28  # when the old page's content has faded and the new page's starts
 
+    VISITS = 4  # page number of the Visits view
     STEPS = {  # title, icon colour, symbol
         1: ("Sync visits", "icon_blue", "sync"),
         2: ("Make Excel files", "icon_green", "table"),
@@ -2433,7 +2922,7 @@ class LibraryRegisterApp(ctk.CTk):
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
         side.grid_columnconfigure(0, weight=1)
-        side.grid_rowconfigure(5, weight=1)
+        side.grid_rowconfigure(6, weight=1)
 
         ctk.CTkLabel(side, text="Library register", font=f.window_title, text_color=TOKENS["label"], anchor="w").grid(
             row=0, column=0, padx=18, pady=(22, 14), sticky="w"
@@ -2463,10 +2952,19 @@ class LibraryRegisterApp(ctk.CTk):
             self.sidebar_items[step] = item
             self._launch_pump()
 
+        ctk.CTkLabel(side, text="View", font=_font(11, "semibold"), text_color=TOKENS["secondary"], anchor="w").grid(
+            row=4, column=0, padx=20, pady=(18, 4), sticky="w"
+        )
+        views = ctk.CTkFrame(side, fg_color="transparent")
+        views.grid(row=5, column=0, padx=10, sticky="ew")
+        views.grid_columnconfigure(0, weight=1)
+        self.visits_item = SidebarItem(views, f, "Visits", "groups", "V", "icon_indigo", self.open_visits)
+        self.visits_item.grid(row=0, column=0, pady=1, sticky="ew")
+
         self.settings_item = SidebarItem(
             side, f, "Settings", "settings", "S", "icon_grey", self.open_settings
         )
-        self.settings_item.grid(row=6, column=0, padx=10, pady=(0, 12), sticky="ew")
+        self.settings_item.grid(row=7, column=0, padx=10, pady=(0, 12), sticky="ew")
         self._launch_pump()
 
     def _build_content(self) -> None:
@@ -2525,6 +3023,10 @@ class LibraryRegisterApp(ctk.CTk):
             folder=RECORD_DIR,
             primary=("New Report…", self.open_report_popup),
         )
+        self._launch_pump()
+        self.visits = VisitsPage(page_area, self)
+        self.pages[self.VISITS] = self.visits
+        self._page_groups[self.VISITS] = self.visits.groups()
         self._even_headers()
 
         self._launch_pump()
@@ -2538,6 +3040,32 @@ class LibraryRegisterApp(ctk.CTk):
         tallest = max(label.winfo_reqheight() for label in self._descriptions)
         for label in self._descriptions:
             label.configure(height=math.ceil(tallest / ctk.ScalingTracker.get_widget_scaling(self)))
+
+    def _build_header(
+        self, page: ctk.CTkFrame, colour: str, symbol: str, fallback: str, title: str, description: str
+    ) -> list[tk.Misc]:
+        """A page's header card: large icon, title, one-paragraph description."""
+        f = self.fonts
+        header = Box(page)
+        header.grid(row=0, column=0, sticky="ew")
+        header.body.grid_columnconfigure(0, weight=0)
+        header.body.grid_columnconfigure(1, weight=1)
+        icon = IconTile(header.body, f, symbol, fallback, colour, 48, 11, 32)
+        icon.grid(row=0, column=0, rowspan=2, padx=(12, 14), pady=12, sticky="n")
+        title_label = ctk.CTkLabel(header.body, text=title, font=f.pane_title, text_color=TOKENS["label"], anchor="w")
+        title_label.grid(row=0, column=1, padx=(0, 12), pady=(12, 2), sticky="w")
+        description_label = ctk.CTkLabel(
+            header.body,
+            text=description,
+            font=f.callout,
+            text_color=TOKENS["secondary"],
+            anchor="nw",
+            justify="left",
+            wraplength=CONTENT_WIDTH - 120,
+        )
+        description_label.grid(row=1, column=1, padx=(0, 12), pady=(0, 12), sticky="nw")
+        self._descriptions.append(description_label)
+        return [icon, title_label, description_label]
 
     def _build_page(
         self,
@@ -2554,27 +3082,8 @@ class LibraryRegisterApp(ctk.CTk):
         page = ctk.CTkFrame(parent, fg_color="transparent")
         page.grid_columnconfigure(0, weight=1)
 
-        # Header card: large icon, title, one-paragraph description.
-        header = Box(page)
-        header.grid(row=0, column=0, sticky="ew")
-        header.body.grid_columnconfigure(0, weight=0)
-        header.body.grid_columnconfigure(1, weight=1)
         _, colour, symbol = self.STEPS[step]
-        icon = IconTile(header.body, f, symbol, str(step), colour, 48, 11, 32)
-        icon.grid(row=0, column=0, rowspan=2, padx=(12, 14), pady=12, sticky="n")
-        title_label = ctk.CTkLabel(header.body, text=title, font=f.pane_title, text_color=TOKENS["label"], anchor="w")
-        title_label.grid(row=0, column=1, padx=(0, 12), pady=(12, 2), sticky="w")
-        description_label = ctk.CTkLabel(
-            header.body,
-            text=description,
-            font=f.callout,
-            text_color=TOKENS["secondary"],
-            anchor="nw",
-            justify="left",
-            wraplength=CONTENT_WIDTH - 120,
-        )
-        description_label.grid(row=1, column=1, padx=(0, 12), pady=(0, 12), sticky="nw")
-        self._descriptions.append(description_label)
+        header = self._build_header(page, colour, symbol, str(step), title, description)
 
         # Folder box: label, path, Open Folder button.
         folder_label = ctk.CTkLabel(page, text="Folder", font=f.headline, text_color=TOKENS["label"], anchor="w")
@@ -2618,7 +3127,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.primary_buttons[step] = primary_btn
 
         self._page_groups[step] = [
-            ([icon, title_label, description_label], TOKENS["box"]),
+            (header, TOKENS["box"]),
             ([path_label], TOKENS["box"]),
             (list(actions.winfo_children()), TOKENS["content"]),
         ]
@@ -2765,7 +3274,7 @@ class LibraryRegisterApp(ctk.CTk):
         """Put ``page_number`` on screen and the other pages out of sight."""
         for num, frame in self.pages.items():
             if num == page_number:
-                tk.Place.place_configure(frame, x=0, y=0, width=0, relwidth=1)
+                tk.Place.place_configure(frame, x=0, y=0, width=0, relwidth=1, relheight=int(num == self.VISITS))
                 continue
             width = frame.master.winfo_width()
             if width > 1:
@@ -2806,6 +3315,18 @@ class LibraryRegisterApp(ctk.CTk):
                 selected=step == self.current_step,
                 done=done[step],
             )
+        self._refresh_visits_item()
+
+    def _refresh_visits_item(self) -> None:
+        self.visits_item.set_state(
+            enabled=not self.is_busy, unlocked=True, selected=self.current_step == self.VISITS, done=False
+        )
+
+    def open_visits(self) -> None:
+        if self.is_busy:
+            return
+        self.visits.refresh()
+        self.show_page(self.VISITS)
 
     # ------------------------------------------------------------------
     # Serial & Backend Operations (Background Threaded)
@@ -3249,6 +3770,7 @@ class LibraryRegisterApp(ctk.CTk):
         width, height = self.winfo_width() / window_scaling, self.winfo_height() / window_scaling
         self.minsize(*self._window_size(WINDOW_MIN))
         self._scale_widgets(self._base_scaling * zoom)
+        self.visits.restyle()
         if not self.is_busy:
             self.progress_bar.grid_remove()  # rescaling puts it back
         self._even_headers()
