@@ -573,8 +573,11 @@ class Sheet:
         self.width = max(app.winfo_width(), 1)
         self.height = max(app.winfo_height(), 1)
         self.capture = self._capture()
-        self._dim_images: dict[int, object] = {}
+        self._dim_levels: list = [self.capture] + [None] * self.DIM_STEPS
+        self._backdrop_photo = None
         self._dim_step = -1
+        if self.capture is not None:
+            threading.Thread(target=self._make_dim_levels, args=(self.capture, self._dim_levels), daemon=True).start()
         self.offset_x = 0.0
         self.snapshot = None
         self._paint_pending = False
@@ -738,17 +741,30 @@ class Sheet:
         if self.capture is None:
             self.canvas.configure(bg=self._dim_tint())
             return
-        image = self._dim_images.get(step)
-        if image is None:
-            image = ImageTk.PhotoImage(self.capture.point(self._dim_lut()), master=self.canvas)
-            self._dim_images[step] = image
-        self.canvas.itemconfigure("backdrop", image=image)
+        level = self._dim_level(step)
+        if self._backdrop_photo is None:
+            self._backdrop_photo = ImageTk.PhotoImage(level, master=self.canvas)
+            self.canvas.itemconfigure("backdrop", image=self._backdrop_photo)
+        else:
+            self._backdrop_photo.paste(level)
+
+    def _dimmed(self, capture, step: int):
+        amount = self.dim_amount * step / self.DIM_STEPS
+        return capture.point([round(v * (1 - amount)) for v in range(256)] * 3)
+
+    def _make_dim_levels(self, capture, levels: list) -> None:
+        for step in range(1, len(levels)):
+            if levels[step] is None:
+                levels[step] = self._dimmed(capture, step)
+
+    def _dim_level(self, step: int):
+        level = self._dim_levels[step]
+        if level is None:
+            level = self._dim_levels[step] = self._dimmed(self.capture, step)
+        return level
 
     def _dim_now(self) -> float:
         return self.dim_amount * self._dim_step / self.DIM_STEPS
-
-    def _dim_lut(self) -> list[int]:
-        return [round(v * (1 - self._dim_now())) for v in range(256)] * 3
 
     def _dim_tint(self) -> str:
         return _mix(_pick(TOKENS["content"]), "#000000", self._dim_now())
@@ -757,7 +773,7 @@ class Sheet:
         """The backdrop inside ``box`` (left, top, right, bottom)."""
         if self.capture is None:
             return Image.new("RGB", (box[2] - box[0], box[3] - box[1]), self._dim_tint())
-        return self.capture.crop(box).point(self._dim_lut())
+        return self._dim_level(self._dim_step).crop(box)
 
     def _draw_shape(self, x: int, y: int, w: int, h: int, radius: int, fade: float, smooth: bool) -> None:
         """Draw the sheet at (x, y)."""
@@ -911,8 +927,8 @@ class Sheet:
         tk.Wm.wm_resizable(self.app, *self._resizable)
         self.content.destroy()
         self.canvas.destroy()
-        self._dim_images.clear()
-        self.sheet_image = self.capture = self.snapshot = None
+        self._dim_levels = []
+        self._backdrop_photo = self.sheet_image = self.capture = self.snapshot = None
         self.app.focus_set()
         if self._after_close is not None:
             self._after_close()
