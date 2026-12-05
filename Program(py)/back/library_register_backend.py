@@ -255,6 +255,18 @@ def style_header(cell, *, fill="34495E", font_color="FFFFFF", size=10):
     )
 
 
+def append_text_row(sheet, values) -> None:
+    """Append CSV values as plain text.
+
+    openpyxl turns any string starting with "=" into a formula, so a name
+    like "=SUM(1)" would run in Excel. Force such cells back to text.
+    """
+    sheet.append(values)
+    for cell in sheet[sheet.max_row]:
+        if cell.data_type == "f":
+            cell.data_type = "s"
+
+
 def style_grid(cell, *, bold=False, fill=None, horizontal="center"):
     thin = Side(style="thin", color="8A8A8A")
     cell.border = Border(
@@ -287,7 +299,7 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
     visits.append(CSV_FIELDS)
 
     for row in rows:
-        visits.append([row.get(field, "") for field in CSV_FIELDS])
+        append_text_row(visits, [row.get(field, "") for field in CSV_FIELDS])
 
     for cell in visits[1]:
         style_header(cell)
@@ -828,7 +840,7 @@ def build_statistics_report(
             style_header(cell, fill="9C5700")
 
         for item in unmapped_rows:
-            unmapped.append([
+            append_text_row(unmapped, [
                 item.get(key, "")
                 for key in headers
             ])
