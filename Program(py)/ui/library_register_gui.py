@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font
 from datetime import date
 from pathlib import Path
 from typing import Callable
@@ -120,9 +122,38 @@ CONTENT_WIDTH = 600
 def _load_bundled_fonts() -> None:
     for font_file in sorted(FONT_DIR.glob("*.ttf")):
         try:
-            ctk.FontManager.load_font(str(font_file))
+            if sys.platform.startswith("win"):
+                ctk.FontManager.windows_load_font(str(font_file), private=True, enumerable=True)
+            else:
+                ctk.FontManager.load_font(str(font_file))
         except Exception:
             pass
+
+
+def _wrap_path(text: str, font: tkinter.font.Font, width: int) -> str:
+    """``text`` in lines no wider than ``width`` px, broken after path separators."""
+    lines, line = [], ""
+    for part in re.split(r"(?<=[\\/])", text):
+        if line and font.measure(line + part) > width:
+            lines.append(line)
+            line = part
+        else:
+            line += part
+    lines.append(line)
+    return "\n".join(lines)
+
+
+def _fit_path(label: ctk.CTkLabel, text: str, width: int) -> None:
+    """Show path ``text`` in ``label``, wrapped to ``width`` px less the label's padding."""
+    name = str(label._label.cget("font"))
+    try:
+        font = tkinter.font.Font(root=label, name=name, exists=True)
+    except tk.TclError:
+        font = tkinter.font.Font(root=label, font=name)
+    padding = round(56 * ctk.ScalingTracker.get_widget_scaling(label))
+    wrapped = _wrap_path(text, font, max(width - padding, 100))
+    if label.cget("text") != wrapped:
+        label.configure(text=wrapped)
 
 
 def _families() -> set[str]:
@@ -1333,17 +1364,21 @@ class LibraryRegisterApp(ctk.CTk):
         ctk.CTkLabel(folder_box.body, text="Saved to", font=f.body, text_color=TOKENS["label"], anchor="w").grid(
             row=0, column=0, padx=12, pady=(9, 0), sticky="w"
         )
-        ctk.CTkLabel(
+        path_label = ctk.CTkLabel(
             folder_box.body,
             text=str(folder),
             font=f.callout,
             text_color=TOKENS["secondary"],
             anchor="w",
             justify="left",
-            wraplength=CONTENT_WIDTH - 180,
-        ).grid(row=1, column=0, padx=12, pady=(0, 9), sticky="w")
-        push_button(folder_box.body, f, "Open Folder", lambda p=folder: _open_directory(p)).grid(
-            row=0, column=1, rowspan=2, padx=12
+        )
+        path_label.grid(row=1, column=0, padx=12, pady=(0, 9), sticky="w")
+        open_button = push_button(folder_box.body, f, "Open Folder", lambda p=folder: _open_directory(p))
+        open_button.grid(row=0, column=1, rowspan=2, padx=12)
+        folder_box.body.bind(
+            "<Configure>",
+            lambda e, label=path_label, button=open_button, text=str(folder): _fit_path(label, text, e.width - button.winfo_width()),
+            add="+",
         )
 
         # Actions, right-aligned with the default button last.
