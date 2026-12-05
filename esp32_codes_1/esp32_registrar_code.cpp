@@ -308,9 +308,9 @@ bool recordVisit(const VisitorCard &visitor) {
   while (input.available()) {
     int ch = input.read();
     if (ch == '\n' || ch == -1) {
-      String fields[9];
-      int n = parseCsvLine(currentLine, fields, 9);
-      if (n >= 9 && fields[0] == targetUSN && fields[5] == targetDate && fields[8].length() == 0) {
+      String fields[8];
+      int n = parseCsvLine(currentLine, fields, 8);
+      if (n >= 8 && fields[0] == targetUSN && fields[5] == targetDate && fields[7].length() == 0) {
         latestOpenLine = currentLine;
         latestOpenStart = lineStart;
       }
@@ -319,9 +319,9 @@ bool recordVisit(const VisitorCard &visitor) {
     } else if (ch != '\r') currentLine += (char)ch;
   }
   if (currentLine.length()) {
-    String fields[9];
-    int n = parseCsvLine(currentLine, fields, 9);
-    if (n >= 9 && fields[0] == targetUSN && fields[5] == targetDate && fields[8].length() == 0) {
+    String fields[8];
+    int n = parseCsvLine(currentLine, fields, 8);
+    if (n >= 8 && fields[0] == targetUSN && fields[5] == targetDate && fields[7].length() == 0) {
       latestOpenLine = currentLine;
       latestOpenStart = lineStart;
     }
@@ -329,12 +329,12 @@ bool recordVisit(const VisitorCard &visitor) {
   input.close();
 
   if (latestOpenLine.length()) {
-    String fields[9];
-    if (parseCsvLine(latestOpenLine, fields, 9) >= 9) {
+    String fields[8];
+    if (parseCsvLine(latestOpenLine, fields, 8) >= 8) {
       // Rebuild file replacing only the matching line; use a temporary file.
-      fields[8] = timeString(now);
+      fields[7] = timeString(now);
       String replacement;
-      for (int i = 0; i < 9; ++i) {
+      for (int i = 0; i < 8; ++i) {
         if (i) replacement += ',';
         replacement += csvEscape(fields[i]);
       }
