@@ -28,6 +28,7 @@ ICONS = {  # name: codepoint
     "table": 0xF191,
     "bar_chart": 0xE26B,
     "check": 0xE668,
+    "settings": 0xE8B8,
 }
 OUTPUT = Path(__file__).resolve().parent / "MaterialSymbolsRounded-Filled.ttf"
 

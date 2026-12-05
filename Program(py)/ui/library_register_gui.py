@@ -4,12 +4,14 @@ Keep this file focused on widgets, callbacks, and user interaction.
 Business logic and file/serial operations are imported from the backend module.
 Run with: py library_register_gui.py
 
-Animations follow the system's "Animation effects" setting.
+Animations follow the system's "Animation effects" setting unless Settings
+says otherwise. Settings are kept per user on this computer.
 Pillow (pip install pillow) is optional.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -81,6 +83,10 @@ TOKENS: dict[str, tuple[str, str]] = {
     "icon_green": ("#34C759", "#30D158"),
     "icon_orange": ("#FF9500", "#FF9F0A"),
     "icon_grey": ("#AEAEB2", "#636366"),
+    # Segmented choices in a sheet.
+    "segment_track": ("#E3E3E6", "#2A2A2C"),
+    "segment_hover": ("#D8D8DC", "#323234"),
+    "segment_selected": ("#FFFFFF", "#5A5A5E"),
 }
 
 STATUS_DOT = {
@@ -112,6 +118,7 @@ SYMBOLS = {
     "table": "\uf191",
     "bar_chart": "\ue26b",
     "check": "\ue668",
+    "settings": "\ue8b8",
 }
 
 BOX_CORNER = 10
@@ -265,6 +272,68 @@ def _motion_allowed() -> bool:
     except Exception:
         pass
     return True
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+APPEARANCES = {"Auto": "System", "Light": "Light", "Dark": "Dark"}  # choice: appearance mode
+ANIMATIONS = ("Auto", "On", "Off")
+DEFAULT_SETTINGS = {"appearance": "Auto", "animations": "Auto"}
+
+
+def _settings_path() -> Path:
+    """Where this user's settings are kept."""
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        return base / "Library Register" / "settings.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Library Register" / "settings.json"
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "library-register" / "settings.json"
+
+
+def load_settings() -> dict[str, str]:
+    """Saved settings, with defaults for anything missing or unreadable."""
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        saved = json.loads(_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings
+    if isinstance(saved, dict):
+        if saved.get("appearance") in APPEARANCES:
+            settings["appearance"] = saved["appearance"]
+        if saved.get("animations") in ANIMATIONS:
+            settings["animations"] = saved["animations"]
+    return settings
+
+
+def save_settings(settings: dict[str, str]) -> bool:
+    """Keep ``settings`` for next time. False if they could not be written."""
+    path = _settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return False
+    return True
+
+
+def _animations_on(choice: str) -> bool:
+    """Whether to animate for the Animations setting ``choice``."""
+    if choice == "Auto" or os.environ.get("LIBRARY_REGISTER_NO_ANIMATION", "") not in ("", "0"):
+        return _motion_allowed()
+    return choice == "On"
+
+
+def _system_name() -> str:
+    if sys.platform.startswith("win"):
+        return "Windows"
+    if sys.platform == "darwin":
+        return "macOS"
+    return "system"
 
 
 class Spring:
@@ -823,6 +892,12 @@ class SidebarItem(ctk.CTkFrame):
             self._selection.animate_to(1.0 if selected else 0.0)
         self._paint()
 
+    def rest(self) -> None:
+        """Show the row unpressed at once."""
+        self.pressed = False
+        self._press.set(0.0)
+        self._icon_scale.set(1.0)
+
     def settle(self) -> None:
         """Finish every animation at once."""
         for spring in self._springs:
@@ -964,8 +1039,8 @@ class LaunchScreen:
             bars += [("sidebar", 18, top + 6, 20, 20, 5), ("sidebar", 46, top + 12, title, 8, 4)]
         line = min(440, box_width - 100)
         bars += [
-            ("sidebar", 18, height - 67, 66, 7, 3.5),
-            ("sidebar", 18, height - 43, 204, 25, CONTROL_CORNER),
+            ("sidebar", 18, height - 38, 20, 20, 5),
+            ("sidebar", 46, height - 32, 50, 8, 4),
             ("box", 289, 40, 48, 48, 11),
             ("box", 351, 48, 90, 12, 6),
             ("box", 351, 74, line, 7, 3.5),
@@ -1918,6 +1993,114 @@ class ReportSheet:
         self._dismiss(then=submit)
 
 
+class SettingsSheet:
+    """Settings, shown as a sheet. Choices apply when it closes with Done.
+
+    The form can be made ahead of time; ``open`` shows it. Each form opens once.
+    """
+
+    def __init__(
+        self,
+        app: LibraryRegisterApp,
+        on_apply: Callable[[dict[str, str]], None],
+        on_closed: Callable[[], None],
+    ) -> None:
+        self.app = app
+        self.fonts = app.fonts
+        self.on_apply = on_apply
+        self.on_closed = on_closed
+        self.sheet: Sheet | None = None
+        self.content = Sheet.make_content(app)
+        self._build_layout(self.content)
+
+    def open(self, settings: dict[str, str], anchor: tk.Misc | None = None) -> None:
+        self.appearance.set(settings["appearance"])
+        self.animations.set(settings["animations"])
+        self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.done, content=self.content)
+        self.sheet.present(focus=self.buttons[1])
+
+    def cancel(self) -> None:
+        if self.sheet is not None and not self.sheet.closing:
+            self._dismiss(then=self.on_closed)
+
+    def done(self) -> None:
+        if self.sheet is None or self.sheet.closing:
+            return
+        chosen = {"appearance": self.appearance.get(), "animations": self.animations.get()}
+
+        def apply() -> None:
+            self.on_closed()
+            self.on_apply(chosen)
+
+        self._dismiss(then=apply)
+
+    def _dismiss(self, then: Callable[[], None]) -> None:
+        for button in self.buttons:
+            button._on_leave()
+        self.sheet.dismiss(then=then)
+
+    def _choice(self, cell, row: int, label: str, values: tuple[str, ...], separator: bool) -> ctk.CTkSegmentedButton:
+        ctk.CTkLabel(cell, text=label, font=self.fonts.body, text_color=TOKENS["label"], anchor="w").grid(
+            row=row, column=0, padx=(12, 8), pady=8, sticky="w"
+        )
+        choice = ctk.CTkSegmentedButton(
+            cell,
+            values=list(values),
+            font=self.fonts.callout,
+            width=216,
+            height=24,
+            dynamic_resizing=False,
+            corner_radius=CONTROL_CORNER,
+            fg_color=TOKENS["segment_track"],
+            unselected_color=TOKENS["segment_track"],
+            unselected_hover_color=TOKENS["segment_hover"],
+            selected_color=TOKENS["segment_selected"],
+            selected_hover_color=TOKENS["segment_selected"],
+            text_color=TOKENS["label"],
+        )
+        choice.grid_columnconfigure(tuple(range(len(values))), weight=1, uniform="segment")  # equal segments
+        choice.grid(row=row, column=1, padx=(0, 12), pady=8, sticky="e")
+        if separator:
+            Hairline(cell, TOKENS["sheet_box_border"]).grid(row=row + 1, column=0, columnspan=2, padx=12, sticky="ew")
+        return choice
+
+    def _build_layout(self, body: ctk.CTkFrame) -> None:
+        f = self.fonts
+        ctk.CTkLabel(body, text="Settings", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=0, padx=20, pady=(18, 2), sticky="w"
+        )
+        ctk.CTkLabel(
+            body,
+            text="Saved for you on this computer.",
+            font=f.callout,
+            text_color=TOKENS["secondary"],
+            anchor="w",
+        ).grid(row=1, column=0, padx=20, pady=(0, 12), sticky="w")
+
+        form = Box(body, fill=TOKENS["sheet_box"], border=TOKENS["sheet_box_border"])
+        form.grid(row=2, column=0, padx=20, sticky="ew")
+        form.body.grid_columnconfigure(0, weight=1)
+        self.appearance = self._choice(form.body, 0, "Appearance", tuple(APPEARANCES), True)
+        self.animations = self._choice(form.body, 2, "Animations", ANIMATIONS, False)
+
+        ctk.CTkLabel(
+            body,
+            text=f"Auto follows your {_system_name()} settings.",
+            font=f.footnote,
+            text_color=TOKENS["secondary"],
+            anchor="w",
+        ).grid(row=3, column=0, padx=24, pady=(8, 0), sticky="ew")
+
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=4, column=0, padx=20, pady=(14, 18), sticky="e")
+        self.buttons = (
+            push_button(buttons, f, "Cancel", self.cancel, width=90),
+            push_button(buttons, f, "Done", self.done, default=True, width=90),
+        )
+        self.buttons[0].grid(row=0, column=0, padx=(0, 10))
+        self.buttons[1].grid(row=0, column=1)
+
+
 # ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
@@ -1935,9 +2118,10 @@ class LibraryRegisterApp(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
 
-        ctk.set_appearance_mode("System")
+        self.settings = load_settings()
+        ctk.set_appearance_mode(APPEARANCES[self.settings["appearance"]])
         ctk.set_default_color_theme("blue")
-        Spring.enabled = _motion_allowed()
+        Spring.enabled = _animations_on(self.settings["animations"])
 
         self.title("Library register")
         self.geometry("940x620")
@@ -1965,6 +2149,8 @@ class LibraryRegisterApp(ctk.CTk):
         self.is_busy = False
         self.report_sheet: ReportSheet | None = None
         self._next_report_sheet: ReportSheet | None = None
+        self.settings_sheet: SettingsSheet | None = None
+        self._next_settings_sheet: SettingsSheet | None = None
         self.report_picture: tuple | None = None
         self.status_level = ""
 
@@ -1987,6 +2173,8 @@ class LibraryRegisterApp(ctk.CTk):
         )
         self._launch_pump()
         self._prepare_report_sheet(early=True)
+        self._launch_pump()
+        self._prepare_settings_sheet(early=True)
         self._building = False
         if self._close_requested:
             self.after_idle(self._on_close)
@@ -2131,28 +2319,10 @@ class LibraryRegisterApp(ctk.CTk):
             self.sidebar_items[step] = item
             self._launch_pump()
 
-        appearance = ctk.CTkFrame(side, fg_color="transparent")
-        appearance.grid(row=6, column=0, padx=18, pady=(0, 18), sticky="ew")
-        appearance.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(appearance, text="Appearance", font=_font(11, "semibold"), text_color=TOKENS["secondary"], anchor="w").grid(
-            row=0, column=0, pady=(0, 6), sticky="w"
+        self.settings_item = SidebarItem(
+            side, f, "Settings", "settings", "S", "icon_grey", self.open_settings
         )
-        self.theme_switch = ctk.CTkSegmentedButton(
-            appearance,
-            values=["Auto", "Light", "Dark"],
-            font=f.callout,
-            height=24,
-            corner_radius=CONTROL_CORNER,
-            fg_color=TOKENS["sidebar_hover"],
-            unselected_color=TOKENS["sidebar_hover"],
-            unselected_hover_color=TOKENS["sidebar_hover"],
-            selected_color=TOKENS["box"],
-            selected_hover_color=TOKENS["box"],
-            text_color=TOKENS["label"],
-            command=lambda v: ctk.set_appearance_mode("System" if v == "Auto" else v),
-        )
-        self.theme_switch.set("Auto")
-        self.theme_switch.grid(row=1, column=0, sticky="ew")
+        self.settings_item.grid(row=6, column=0, padx=10, pady=(0, 12), sticky="ew")
         self._launch_pump()
 
     def _build_content(self) -> None:
@@ -2699,6 +2869,41 @@ class LibraryRegisterApp(ctk.CTk):
         tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
         self.update_idletasks()
         tk.Place.place_forget(sheet.content)
+
+    def open_settings(self) -> None:
+        if self.settings_sheet is not None or self.report_sheet is not None or self._launch is not None:
+            return
+        self._finish_page_change()
+        self.settings_item.rest()
+        sheet = self._next_settings_sheet or SettingsSheet(self, self.apply_settings, self._on_settings_sheet_closed)
+        self._next_settings_sheet = None
+        self.settings_sheet = sheet
+        sheet.open(self.settings, anchor=self.settings_item)
+
+    def _on_settings_sheet_closed(self) -> None:
+        self.settings_sheet = None
+        self.after(400, self._prepare_settings_sheet)
+
+    def _prepare_settings_sheet(self, early: bool = False) -> None:
+        """Make the next settings form ahead of time."""
+        if self._next_settings_sheet is not None or self.settings_sheet is not None:
+            return
+        if Spring.animating() and not early:
+            self.after(250, self._prepare_settings_sheet)
+            return
+        sheet = self._next_settings_sheet = SettingsSheet(self, self.apply_settings, self._on_settings_sheet_closed)
+        width = round(Sheet.WIDTH * ctk.ScalingTracker.get_widget_scaling(self))
+        tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
+        self.update_idletasks()
+        tk.Place.place_forget(sheet.content)
+
+    def apply_settings(self, chosen: dict[str, str]) -> None:
+        """Use and keep the settings chosen in the settings sheet."""
+        self.settings = dict(chosen)
+        if not save_settings(self.settings):
+            self.set_status("Settings could not be saved. They apply until the app is closed.", level="warning")
+        Spring.enabled = _animations_on(self.settings["animations"])
+        ctk.set_appearance_mode(APPEARANCES[self.settings["appearance"]])
 
     def _create_report(self, start_date: date, end_date: date, output_path: Path) -> None:
         self._set_busy(True)
