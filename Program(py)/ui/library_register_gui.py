@@ -853,7 +853,9 @@ class FadeIn:
             if isinstance(item, IconTile):
                 found.append((item, {}))
                 continue
-            if isinstance(item, (ctk.CTkButton, ctk.CTkFrame)):
+            if isinstance(item, ctk.CTkSegmentedButton):
+                names = ("fg_color", "selected_color", "unselected_color", "text_color")
+            elif isinstance(item, (ctk.CTkButton, ctk.CTkFrame)):
                 names = ("fg_color", "border_color", "text_color")
             elif isinstance(item, ctk.CTkLabel):
                 names = ("text_color",)
@@ -872,7 +874,7 @@ class FadeIn:
                     options[name] = pair
             if options:
                 found.append((item, options))
-            if isinstance(item, ctk.CTkFrame):
+            if isinstance(item, ctk.CTkFrame) and not isinstance(item, ctk.CTkSegmentedButton):
                 pending.extend(item.winfo_children())
         return found
 
@@ -903,6 +905,289 @@ class FadeIn:
                         })
                 except tk.TclError:
                     pass
+
+
+# ---------------------------------------------------------------------------
+# Launch screen
+# ---------------------------------------------------------------------------
+class LaunchScreen:
+    """The window's layout in outline, with a light passing over it, shown while the app gets ready."""
+
+    PASS = 1.2  # seconds for the light to cross the window
+    PAUSE = 0.4  # seconds between passes
+    BAND = 300  # width of the light, in points
+    LEAN = 0.6  # sideways travel per point down
+    FADE = 0.16  # seconds for the outline to fade away
+    LEAST = 0.8  # seconds on screen at the least
+    FRAME = 1 / 60
+
+    def __init__(self, app: ctk.CTk, width: int, height: int) -> None:
+        self.app = app
+        self.dark = ctk.get_appearance_mode() == "Dark"
+        self.scale = ctk.ScalingTracker.get_widget_scaling(app)
+        self.canvas = tk.Canvas(app, highlightthickness=0, bd=0, bg=self._tone("content"))
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.started = time.perf_counter()
+        self.alpha = 1.0
+        self.fading_since: float | None = None
+        self.on_gone: Callable[[], None] | None = None
+        self.bars: list[dict] = []
+        self.size = (0, 0)
+        self.boxes: list[tuple[int, int, int, int]] | None = None
+        self._mask = None
+        self._timer: str | None = None
+        self._fine_timer = False
+        self.canvas.bind("<Configure>", lambda _e: self._draw(), add="+")
+        self._draw(width, height)
+        if Spring.enabled:
+            self._set_fine_timer(True)
+            self._timer = self.app.after(1, self._frame)
+
+    # -- layout -----------------------------------------------------------
+    def _tone(self, name: str) -> str:
+        return TOKENS[name][1 if self.dark else 0]
+
+    @staticmethod
+    def _layout(width: float, height: float) -> tuple[list, list]:
+        """Boxes and bars in points: (surface, x, y, w, h, radius)."""
+        box_width = width - 273 - 32
+        boxes = [(273, 24, box_width, 92), (273, 172, box_width, 82), (273, height - 76, box_width, 52)]
+        bars = [
+            ("sidebar", 18, 31, 104, 10, 5),
+            ("sidebar", 24, 74, 8, 8, 4),
+            ("sidebar", 42, 74, 70, 8, 4),
+            ("sidebar", 142, 74, 74, 8, 4),
+            ("sidebar", 20, 122, 32, 7, 3.5),
+        ]
+        for row, title in enumerate((64, 95, 82)):
+            top = 145 + 34 * row
+            bars += [("sidebar", 18, top + 6, 20, 20, 5), ("sidebar", 46, top + 12, title, 8, 4)]
+        line = min(440, box_width - 100)
+        bars += [
+            ("sidebar", 18, height - 67, 66, 7, 3.5),
+            ("sidebar", 18, height - 43, 204, 25, CONTROL_CORNER),
+            ("box", 289, 40, 48, 48, 11),
+            ("box", 351, 48, 90, 12, 6),
+            ("box", 351, 74, line, 7, 3.5),
+            ("box", 351, 89, round(line * 0.6), 7, 3.5),
+            ("content", 277, 148, 38, 8, 4),
+            ("box", 289, 195, 52, 8, 4),
+            ("box", 289, 223, min(200, box_width - 180), 7, 3.5),
+            ("box", width - 48 - 110, 199, 110, 28, CONTROL_CORNER),
+            ("content", width - 32 - 140, 270, 140, 28, CONTROL_CORNER),
+            ("box", 290, height - 56, 8, 8, 4),
+            ("box", 307, height - 54, min(240, box_width - 60), 8, 4),
+        ]
+        return boxes, bars
+
+    def _bar_tone(self, surface: str) -> tuple[str, str]:
+        """Bar colour and its lit colour on ``surface``."""
+        base = _mix(self._tone(surface), self._tone("label"), 0.075)
+        return base, _mix(base, "#FFFFFF", 0.14 if self.dark else 0.8)
+
+    def _draw(self, width: int | None = None, height: int | None = None) -> None:
+        canvas = self.canvas
+        if width is None:
+            width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 2 or height < 2 or (width, height) == self.size:
+            return
+        if self.size != (0, 0):
+            self.boxes = None  # the window's boxes have moved too
+        self.size = (width, height)
+        s = self.scale
+        canvas.delete("all")
+        canvas.create_rectangle(0, 0, round(240 * s), height, fill=self._tone("sidebar"), width=0)
+        canvas.create_rectangle(round(240 * s), 0, round(240 * s) + 1, height, fill=self._tone("box_border"), width=0)
+        boxes, bars = self._layout(width / s, height / s)
+        self._draw_boxes([(round(x * s), round(y * s), round(w * s) - 1, round(h * s)) for x, y, w, h in boxes])
+        self.bars = []
+        for surface, x, y, w, h, r in bars:
+            bar = {"x": round(x * s), "y": round(y * s), "w": max(1, round(w * s)), "h": max(1, round(h * s))}
+            base, lit = self._bar_tone(surface)
+            bar["tones"] = (self._tone(surface), base, lit)
+            bar["state"] = None
+            if Image is None:
+                bar["item"] = _round_rect(canvas, bar["x"], bar["y"], bar["w"], bar["h"], r * s, base, None)
+            else:
+                plain = Image.new("RGB", (bar["w"], bar["h"]), self._tone(surface))
+                bar["plain"] = plain
+                bar["base"] = _rounded(bar["w"], bar["h"], r * s, base, None, 0, plain)
+                bar["lit"] = _rounded(bar["w"], bar["h"], r * s, lit, None, 0, plain)
+                bar["photo"] = ImageTk.PhotoImage(bar["base"], master=canvas)
+                bar["item"] = canvas.create_image(bar["x"], bar["y"], image=bar["photo"], anchor="nw")
+            self.bars.append(bar)
+        self._make_mask(height)
+        self._render(time.perf_counter())
+
+    def _draw_boxes(self, boxes: list[tuple[int, int, int, int]]) -> None:
+        canvas, s = self.canvas, self.scale
+        if self.boxes is not None:
+            boxes = self.boxes
+        canvas.delete("box")
+        self._images = []
+        for box in boxes:
+            if Image is None:
+                item = _round_rect(canvas, *box, BOX_CORNER * s, self._tone("box"), self._tone("box_border"))
+            else:
+                picture = _rounded(box[2], box[3], BOX_CORNER * s, self._tone("box"), self._tone("box_border"), max(1, int(s)))
+                photo = ImageTk.PhotoImage(picture, master=canvas)
+                self._images.append(photo)
+                item = canvas.create_image(box[0], box[1], image=photo, anchor="nw")
+            canvas.itemconfigure(item, tags=("box",))
+        canvas.tag_lower("box")
+
+    def _make_mask(self, height: int) -> None:
+        """The light: a soft band leaning across the window."""
+        band = round(self.BAND * self.scale)
+        self._band = band
+        self._reach = self.LEAN * height
+        if Image is None:
+            return
+        row = Image.new("L", (band, 1))
+        row.putdata([round(255 * math.sin(math.pi * i / band) ** 2) for i in range(band)])
+        self._mask = row.resize((band, height)).transform(
+            (band + math.ceil(self._reach), height),
+            Image.AFFINE,
+            (1, self.LEAN, -self._reach, 0, 1, 0),
+            resample=Image.BILINEAR,
+        )
+
+    # -- frames -----------------------------------------------------------
+    def _light_at(self, now: float) -> float | None:
+        """Where the light's leading edge is, or None between passes."""
+        if not Spring.enabled:
+            return None
+        phase = ((now - self.started) % (self.PASS + self.PAUSE)) / self.PASS
+        if phase > 1:
+            return None
+        travel = self.size[0] + self._reach + self._band
+        return -self._band + phase * travel
+
+    def _render(self, now: float) -> None:
+        light = self._light_at(now)
+        alpha = round(self.alpha * 32) / 32
+        for bar in self.bars:
+            lit = light is not None and bar["x"] + bar["w"] + self.LEAN * (bar["y"] + bar["h"]) >= light and (
+                bar["x"] + self.LEAN * bar["y"] <= light + self._band
+            )
+            state = (round(light) if lit else None, alpha)
+            if state == bar["state"]:
+                continue
+            bar["state"] = state
+            if Image is None:
+                surface, base, shine = bar["tones"]
+                colour = base
+                if lit:
+                    centre = bar["x"] + bar["w"] / 2 + self.LEAN * (bar["y"] + bar["h"] / 2) - light
+                    colour = _mix(base, shine, math.sin(math.pi * min(max(centre / self._band, 0), 1)) ** 2)
+                self.canvas.itemconfigure(bar["item"], fill=_mix(surface, colour, alpha))
+                continue
+            picture = bar["base"]
+            if lit:
+                left = round(bar["x"] - light + self._reach)
+                mask = self._mask.crop((left, bar["y"], left + bar["w"], bar["y"] + bar["h"]))
+                picture = Image.composite(bar["lit"], picture, mask)
+            if alpha < 1:
+                picture = Image.blend(bar["plain"], picture, alpha)
+            bar["photo"].paste(picture)
+
+    def _frame(self) -> None:
+        self._timer = None
+        now = time.perf_counter()
+        if self.fading_since is not None:
+            t = min((now - self.fading_since) / self.FADE, 1.0)
+            self.alpha = 1 - t * t * (3 - 2 * t)
+            if t >= 1:
+                self.close()
+                return
+        try:
+            self._render(now)
+            wait = self.FRAME - (time.perf_counter() - now)
+            self._timer = self.app.after(max(1, round(wait * 1000)), self._frame)
+        except tk.TclError:
+            self.close()
+
+    def fit(self, boxes: list[tuple[int, int, int, int]]) -> None:
+        """Draw the boxes where the window's own boxes are: (x, y, width, height) in pixels."""
+        if boxes != self.boxes:
+            self.boxes = boxes
+            self._draw_boxes(boxes)
+
+    def pump(self) -> None:
+        """Let the light move on while the window is being made."""
+        try:
+            self.canvas.tk.call("raise", self.canvas._w)
+            self.app.update()
+        except tk.TclError:
+            pass
+
+    def fade_out(self, on_gone: Callable[[], None]) -> None:
+        """Fade the outline away, then call ``on_gone``."""
+        self.on_gone = on_gone
+        if not Spring.enabled or self._timer is None:
+            self.close()
+            return
+        self.canvas.tk.call("raise", self.canvas._w)
+        self.fading_since = time.perf_counter()
+
+    def close(self) -> None:
+        """Take the outline away now."""
+        if self._timer is not None:
+            self.app.after_cancel(self._timer)
+            self._timer = None
+        self._set_fine_timer(False)
+        try:
+            self.canvas.destroy()
+        except tk.TclError:
+            pass
+        callback, self.on_gone = self.on_gone, None
+        if callback is not None:
+            callback()
+
+    def _set_fine_timer(self, on: bool) -> None:
+        """Keeps frames on time on Windows while the light moves."""
+        if on == self._fine_timer or sys.platform != "win32":
+            return
+        self._fine_timer = on
+        try:
+            import ctypes
+
+            winmm = ctypes.windll.winmm
+            (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+        except Exception:
+            pass
+
+
+def _rounded(width: int, height: int, radius: float, fill: str, border: str | None, border_width: int, under=None):
+    """A smooth rounded rectangle picture, on ``under`` or a clear background."""
+    k = 4
+    big = Image.new("RGBA", (width * k, height * k), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(big)
+    radius = min(radius, width / 2, height / 2) * k
+    if border:
+        draw.rounded_rectangle((0, 0, width * k - 1, height * k - 1), radius, fill=border)
+        inset = border_width * k
+        draw.rounded_rectangle(
+            (inset, inset, width * k - 1 - inset, height * k - 1 - inset), max(0, radius - inset), fill=fill
+        )
+    else:
+        draw.rounded_rectangle((0, 0, width * k - 1, height * k - 1), radius, fill=fill)
+    shape = big.reduce(k)
+    if under is None:
+        return shape
+    picture = under.copy()
+    picture.paste(shape, (0, 0), shape)
+    return picture
+
+
+def _round_rect(canvas: tk.Canvas, x: int, y: int, w: int, h: int, r: float, fill: str, outline: str | None) -> int:
+    """A rounded rectangle canvas item."""
+    r = min(r, w / 2, h / 2)
+    points = [
+        x + r, y, x + w - r, y, x + w, y, x + w, y + r, x + w, y + h - r, x + w, y + h,
+        x + w - r, y + h, x + r, y + h, x, y + h, x, y + h - r, x, y + r, x, y,
+    ]
+    return canvas.create_polygon(points, smooth=True, fill=fill, outline=outline or "", width=1 if outline else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1660,6 +1945,15 @@ class LibraryRegisterApp(ctk.CTk):
         self.configure(fg_color=TOKENS["content"])
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # Show the outline straight away while the window gets ready.
+        self._building = True
+        self._close_requested = False
+        window_scaling = ctk.ScalingTracker.get_window_scaling(self)
+        self._launch: LaunchScreen | None = LaunchScreen(self, round(940 * window_scaling), round(620 * window_scaling))
+        self._launch_fade: FadeIn | None = None
+        self._launch_reveal = Spring(self, self._show_launch_fade, response=0.5, damping=1.0, precision=0.002)
+        self._launch.pump()
+
         # Application state
         self.connection: serial.Serial | None = None
         self.protocol_client: DeviceProtocol | None = None
@@ -1685,15 +1979,112 @@ class LibraryRegisterApp(ctk.CTk):
         self.show_page(1, animate=False)
         for item in self.sidebar_items.values():
             item.settle()
+        self._launch_pump()
+        self._fit_launch()
         self.set_status(
             f"Pair '{DEVICE_NAME}' in Windows Bluetooth settings, then click Sync Visits.",
             level="info",
         )
+        self._launch_pump()
+        self._prepare_report_sheet(early=True)
+        self._building = False
+        if self._close_requested:
+            self.after_idle(self._on_close)
+        else:
+            shown_for = time.perf_counter() - self._launch.started
+            self.after(max(1, round((LaunchScreen.LEAST - shown_for) * 1000)), self._end_launch)
         self.after(800, self._prepare_report_sheet)
 
     # ------------------------------------------------------------------
     # UI Construction
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Launch
+    # ------------------------------------------------------------------
+    def _launch_pump(self) -> None:
+        if self._launch is not None:
+            self._launch.pump()
+
+    def _launch_groups(self) -> list[tuple[list[tk.Misc], tuple[str, str]]]:
+        """What fades in after the outline: sidebar, page boxes, buttons, status."""
+        shown = (ctk.CTkFrame, ctk.CTkLabel, ctk.CTkButton, ctk.CTkSegmentedButton)
+        holders = (TOKENS["sidebar"], TOKENS["content"], ("transparent", "transparent"))
+
+        def collect(parent: tk.Misc, plain: list, boxed: list) -> None:
+            for child in parent.winfo_children():
+                if isinstance(child, Box):
+                    collect(child.body, boxed, boxed)
+                elif not isinstance(child, shown) or child in self.pages.values() and child is not self.pages[self.current_step]:
+                    continue
+                elif (
+                    type(child) is ctk.CTkFrame
+                    and child.winfo_children()
+                    and _colour_pair(child.cget("fg_color")) in holders
+                ):
+                    collect(child, plain, boxed)
+                else:
+                    plain.append(child)
+
+        sidebar: list = []
+        collect(self._sidebar, sidebar, sidebar)
+        on_content: list = []
+        boxed: list = []
+        collect(self.pages[self.current_step], on_content, boxed)
+        status: list = []
+        collect(self._status_box.body, status, status)
+        return [
+            (sidebar, TOKENS["sidebar"]),
+            (boxed, TOKENS["box"]),
+            (on_content, TOKENS["content"]),
+            (status, TOKENS["box"]),
+        ]
+
+    def _fit_launch(self) -> None:
+        """Line the outline's boxes up with the window's."""
+        if self._launch is None:
+            return
+        self.update_idletasks()
+        left, top = self.winfo_rootx(), self.winfo_rooty()
+        page = self.pages[self.current_step]
+        boxes = [child for child in page.winfo_children() if isinstance(child, Box)] + [self._status_box]
+        self._launch.fit(
+            [(b.winfo_rootx() - left, b.winfo_rooty() - top, b.winfo_width() - 1, b.winfo_height()) for b in boxes]
+        )
+
+    def _end_launch(self) -> None:
+        """Fade the outline away and the window's content in."""
+        launch = self._launch
+        if launch is None or launch.on_gone is not None:
+            return
+        if Spring.enabled:
+            self._launch_fade = FadeIn(self._launch_groups(), stagger=0.08)
+            self._launch_fade.show(0.0)
+        launch.fade_out(self._after_launch)
+
+    def _after_launch(self) -> None:
+        self._launch = None
+        if self._launch_fade is None:
+            return
+        self._launch_reveal.set(0.0)
+        self._launch_reveal.animate_to(1.0, on_done=self._finish_launch)
+
+    def _show_launch_fade(self, progress: float) -> None:
+        if self._launch_fade is not None:
+            self._launch_fade.show(progress)
+
+    def _finish_launch(self) -> None:
+        """Show the finished window now if it is still appearing."""
+        if self._building:
+            return
+        if self._launch is not None:
+            launch, self._launch = self._launch, None
+            launch.on_gone = None
+            launch.close()
+        self._launch_reveal.cancel()
+        if self._launch_fade is not None:
+            self._launch_fade.show(1.0)
+            self._launch_fade = None
+
     def _build_ui(self) -> None:
         self.grid_columnconfigure(2, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -1706,7 +2097,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _build_sidebar(self) -> None:
         f = self.fonts
-        side = ctk.CTkFrame(self, fg_color=TOKENS["sidebar"], corner_radius=0, width=240)
+        side = self._sidebar = ctk.CTkFrame(self, fg_color=TOKENS["sidebar"], corner_radius=0, width=240)
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
         side.grid_columnconfigure(0, weight=1)
@@ -1726,6 +2117,7 @@ class LibraryRegisterApp(ctk.CTk):
         )
         self.reader_value = ctk.CTkLabel(reader, text="Not connected", font=f.callout, text_color=TOKENS["secondary"])
         self.reader_value.grid(row=0, column=2, padx=(4, 10))
+        self._launch_pump()
 
         ctk.CTkLabel(side, text="Steps", font=_font(11, "semibold"), text_color=TOKENS["secondary"], anchor="w").grid(
             row=2, column=0, padx=20, pady=(20, 4), sticky="w"
@@ -1737,6 +2129,7 @@ class LibraryRegisterApp(ctk.CTk):
             item = SidebarItem(steps, f, label, symbol, str(step), colour, lambda n=step: self._on_step_clicked(n))
             item.grid(row=index, column=0, pady=1, sticky="ew")
             self.sidebar_items[step] = item
+            self._launch_pump()
 
         appearance = ctk.CTkFrame(side, fg_color="transparent")
         appearance.grid(row=6, column=0, padx=18, pady=(0, 18), sticky="ew")
@@ -1760,6 +2153,7 @@ class LibraryRegisterApp(ctk.CTk):
         )
         self.theme_switch.set("Auto")
         self.theme_switch.grid(row=1, column=0, sticky="ew")
+        self._launch_pump()
 
     def _build_content(self) -> None:
         content = ctk.CTkFrame(self, fg_color="transparent")
@@ -1792,6 +2186,7 @@ class LibraryRegisterApp(ctk.CTk):
             folder=RAW_DIR,
             primary=("Sync Visits", self.search_and_sync),
         )
+        self._launch_pump()
         self.pages[2] = self._build_page(
             page_area,
             step=2,
@@ -1804,6 +2199,7 @@ class LibraryRegisterApp(ctk.CTk):
             primary=("Make Excel Files", self.convert_files),
             secondary=("Sync Again", self.retry_sync),
         )
+        self._launch_pump()
         self.pages[3] = self._build_page(
             page_area,
             step=3,
@@ -1821,6 +2217,7 @@ class LibraryRegisterApp(ctk.CTk):
         for label in self._descriptions:
             label.configure(height=math.ceil(tallest / ctk.ScalingTracker.get_widget_scaling(self)))
 
+        self._launch_pump()
         self._build_status(holder)
 
     def _build_page(
@@ -1910,7 +2307,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _build_status(self, parent: ctk.CTkFrame) -> None:
         f = self.fonts
-        box = Box(parent)
+        box = self._status_box = Box(parent)
         box.grid(row=1, column=0, sticky="ew")
         cell = box.body
         cell.grid_columnconfigure(0, weight=0)
@@ -2031,6 +2428,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _finish_page_change(self) -> None:
         """Complete a page change that is still fading."""
+        self._finish_launch()
         self._page_reveal.cancel()
         if self._page_out is not None:
             self._page_out.show(1.0)
@@ -2289,11 +2687,11 @@ class LibraryRegisterApp(ctk.CTk):
         self.report_sheet = None
         self.after(400, self._prepare_report_sheet)
 
-    def _prepare_report_sheet(self) -> None:
+    def _prepare_report_sheet(self, early: bool = False) -> None:
         """Make the next report form ahead of time."""
         if self._next_report_sheet is not None or self.report_sheet is not None:
             return
-        if Spring.animating():
+        if Spring.animating() and not early:
             self.after(250, self._prepare_report_sheet)
             return
         sheet = self._next_report_sheet = ReportSheet(self, self._create_report, self._on_report_sheet_closed)
@@ -2336,6 +2734,10 @@ class LibraryRegisterApp(ctk.CTk):
         self.set_status(f"The report was not saved: {exc}", level="error")
 
     def _on_close(self) -> None:
+        if self._building:
+            self._close_requested = True
+            return
+        self._finish_launch()
         self.close_connection()
         self.destroy()
 
