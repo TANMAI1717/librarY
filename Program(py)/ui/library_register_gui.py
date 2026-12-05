@@ -2270,7 +2270,7 @@ class VisitsTable(ctk.CTkFrame):
 
     ROW = 28  # row height in points
     FADE = 28  # height of the fade at each edge, in points
-    LEVELS = 8  # steps the fade takes to appear as the list moves away from an edge
+    LEVELS = 8  # steps between no fade and full fade
 
     def __init__(self, parent, columns: tuple, fonts: Fonts) -> None:
         super().__init__(parent, fg_color="transparent", corner_radius=0)
@@ -2279,6 +2279,9 @@ class VisitsTable(ctk.CTkFrame):
         self.hovered: int | None = None
         self._fades: dict[tuple, object] = {}
         self._redraw_timer: str | None = None
+        self._snap_fades = True
+        self._top_fade = Spring(self, lambda _v: self._draw_fades(), response=0.24, damping=1.0, precision=0.01)
+        self._bottom_fade = Spring(self, lambda _v: self._draw_fades(), response=0.24, damping=1.0, precision=0.01)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
@@ -2332,6 +2335,7 @@ class VisitsTable(ctk.CTkFrame):
         self.rows = rows
         self.hovered = None
         self.canvas.yview_moveto(0)
+        self._snap_fades = True  # new rows: show the fades as they are, without easing
         self._redraw()
 
     def _layout(self, width: int) -> list[tuple[int, int, str]]:
@@ -2413,16 +2417,28 @@ class VisitsTable(ctk.CTkFrame):
         return picture
 
     def _place_fades(self) -> None:
+        """Fade in at an edge with more of the list beyond it, and out at one without."""
+        canvas = self.canvas
+        view_top = canvas.canvasy(0)
+        hidden_below = len(self.rows) * self.row_height - (view_top + canvas.winfo_height())
+        for spring, target in ((self._top_fade, view_top > 0.5), (self._bottom_fade, hidden_below > 0.5)):
+            if self._snap_fades:
+                spring.set(float(target))
+            else:
+                spring.animate_to(float(target))
+        if canvas.winfo_height() > 1:
+            self._snap_fades = False
+        self._draw_fades()
+
+    def _draw_fades(self) -> None:
         canvas = self.canvas
         canvas.delete("fade")
         if Image is None or not self.rows:
             return
         view_top = canvas.canvasy(0)
         view_height = canvas.winfo_height()
-        hidden_above = view_top
-        hidden_below = len(self.rows) * self.row_height - (view_top + view_height)
-        for hidden, bottom in ((hidden_above, False), (hidden_below, True)):
-            level = min(self.LEVELS, math.ceil(max(0.0, hidden) / self.fade_height * self.LEVELS))
+        for spring, bottom in ((self._top_fade, False), (self._bottom_fade, True)):
+            level = min(self.LEVELS, round(spring.value * self.LEVELS))
             if level <= 0:
                 continue
             y = view_top + view_height - self.fade_height if bottom else view_top
