@@ -899,8 +899,10 @@ class Sheet:
         self.margin = self._px(self.MARGIN)
         self._layout()
 
-        self._resizable = tuple(bool(v) for v in tk.Wm.wm_resizable(self.app))
-        tk.Wm.wm_resizable(self.app, False, False)
+        self._size_limits = (tk.Wm.wm_minsize(self.app), tk.Wm.wm_maxsize(self.app))
+        size = (self.app.winfo_width(), self.app.winfo_height())
+        tk.Wm.wm_minsize(self.app, *size)
+        tk.Wm.wm_maxsize(self.app, *size)
         self._keys = [
             (sequence, self.app.bind(sequence, lambda _e, act=action: None if self.closing else act()))
             for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
@@ -955,7 +957,8 @@ class Sheet:
         self.removed = True
         self.reach.cancel()
         self.spread.cancel()
-        tk.Wm.wm_resizable(self.app, *self._resizable)
+        tk.Wm.wm_minsize(self.app, *self._size_limits[0])
+        tk.Wm.wm_maxsize(self.app, *self._size_limits[1])
         self.content.destroy()
         self.canvas.destroy()
         self._dim_levels = []
