@@ -7,12 +7,17 @@ Run with: py library_register_gui.py
 
 from __future__ import annotations
 
+import sys
 import time
 from datetime import date
+from pathlib import Path
 
 import dearpygui.dearpygui as dpg
 import serial
 from serial.tools import list_ports
+
+# The backend lives in ../back; make it importable regardless of the working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "back"))
 
 from library_register_backend import (
     DEVICE_NAME,
