@@ -1004,11 +1004,11 @@ class LibraryRegisterApp(ctk.CTk):
                 ),
             )
             try:
-                downloaded, refreshed, unchanged = sync_remote_csvs(protocol)
+                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol)
                 self.after(
                     0,
                     lambda: self._on_sync_success(
-                        connection, port, protocol, downloaded, refreshed, unchanged
+                        connection, port, protocol, downloaded, refreshed, unchanged, failed
                     ),
                 )
             except Exception as exc:
@@ -1033,6 +1033,7 @@ class LibraryRegisterApp(ctk.CTk):
         downloaded: int,
         refreshed: int,
         unchanged: int,
+        failed: list[str],
     ) -> None:
         self.connection = connection
         self.device_port = port
@@ -1045,8 +1046,8 @@ class LibraryRegisterApp(ctk.CTk):
         self.set_status(
             f"Connected on {port}. CSV sync successful: {downloaded} new, "
             f"{refreshed} refreshed (latest 3 checked), {unchanged} unchanged/skipped.\n"
-            f"Saved in: {RAW_DIR}",
-            level="success",
+            f"Saved in: {RAW_DIR}" + self._failure_note(failed),
+            level="warning" if failed else "success",
         )
 
     def _on_sync_error(
@@ -1080,23 +1081,31 @@ class LibraryRegisterApp(ctk.CTk):
 
         def worker() -> None:
             try:
-                downloaded, refreshed, unchanged = sync_remote_csvs(protocol)
-                self.after(0, lambda: self._on_retry_success(downloaded, refreshed, unchanged))
+                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol)
+                self.after(0, lambda: self._on_retry_success(downloaded, refreshed, unchanged, failed))
             except Exception as exc:
                 self.after(0, lambda err=exc: self._on_retry_error(err))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_retry_success(self, downloaded: int, refreshed: int, unchanged: int) -> None:
+    def _on_retry_success(
+        self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]
+    ) -> None:
         self.synced = True
         self.converted = False
         self._set_busy(False)
         self._refresh_stepper_styles()
         self.set_status(
             f"CSV sync successful: {downloaded} new, {refreshed} refreshed, "
-            f"{unchanged} unchanged/skipped.\nSaved in: {RAW_DIR}",
-            level="success",
+            f"{unchanged} unchanged/skipped.\nSaved in: {RAW_DIR}" + self._failure_note(failed),
+            level="warning" if failed else "success",
         )
+
+    @staticmethod
+    def _failure_note(failed: list[str]) -> str:
+        if not failed:
+            return ""
+        return f"\nSkipped {len(failed)} bad file(s): " + "; ".join(failed)
 
     def _on_retry_error(self, exc: Exception) -> None:
         self._set_busy(False)
@@ -1114,21 +1123,30 @@ class LibraryRegisterApp(ctk.CTk):
 
         def worker() -> None:
             try:
-                created, refreshed, skipped = convert_all_daily_csvs()
-                self.after(0, lambda: self._on_convert_success(created, refreshed, len(skipped)))
+                created, refreshed, skipped, failed = convert_all_daily_csvs()
+                self.after(
+                    0,
+                    lambda: self._on_convert_success(created, refreshed, len(skipped), failed),
+                )
             except Exception as exc:
                 self.after(0, lambda err=exc: self._on_convert_error(err))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_convert_success(self, created: int, refreshed: int, skipped_count: int) -> None:
+    def _on_convert_success(
+        self, created: int, refreshed: int, skipped_count: int, failed: list[str]
+    ) -> None:
+        if failed and not (created or refreshed or skipped_count):
+            self._on_convert_error(RuntimeError("; ".join(failed)))
+            return
         self.converted = True
         self._set_busy(False)
         self.show_page(3)
         self.set_status(
             f"Excel conversion successful. Created: {created}; refreshed (latest 3): {refreshed}; "
-            f"older existing workbooks kept: {skipped_count}.\nSaved in: {EXCEL_DIR}",
-            level="success",
+            f"older existing workbooks kept: {skipped_count}.\nSaved in: {EXCEL_DIR}"
+            + self._failure_note(failed),
+            level="warning" if failed else "success",
         )
 
     def _on_convert_error(self, exc: Exception) -> None:
