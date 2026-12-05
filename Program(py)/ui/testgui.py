@@ -49,6 +49,12 @@ class LibraryRegisterApp:
     def set_status(self, message: str) -> None:
         dpg.set_value("status_text", message)
 
+    @staticmethod
+    def failure_note(failed: list[str]) -> str:
+        if not failed:
+            return ""
+        return f"\nSkipped {len(failed)} bad file(s): " + "; ".join(failed)
+
     def show_page(self, page_number: int) -> None:
         for number in (1, 2, 3):
             dpg.configure_item(f"page_{number}", show=(number == page_number))
@@ -109,13 +115,13 @@ class LibraryRegisterApp:
         self.protocol = DeviceProtocol(connection)
         self.set_status(f"Found {DEVICE_NAME} on {port}. Syncing daily CSV files...")
         try:
-            downloaded, refreshed, unchanged = sync_remote_csvs(self.protocol)
+            downloaded, refreshed, unchanged, failed = sync_remote_csvs(self.protocol)
             self.synced = True
             self.converted = False
             self.set_status(
                 f"Connected on {port}. CSV sync successful: {downloaded} new, "
                 f"{refreshed} refreshed (latest 3 checked), {unchanged} unchanged/skipped.\n"
-                f"Saved in: {RAW_DIR}"
+                f"Saved in: {RAW_DIR}" + self.failure_note(failed)
             )
             self.show_page(2)
         except Exception as exc:
@@ -141,12 +147,12 @@ class LibraryRegisterApp:
             return
         self.set_status("Syncing CSV files from the connected ESP32...")
         try:
-            downloaded, refreshed, unchanged = sync_remote_csvs(self.protocol)
+            downloaded, refreshed, unchanged, failed = sync_remote_csvs(self.protocol)
             self.synced = True
             self.converted = False
             self.set_status(
                 f"CSV sync successful: {downloaded} new, {refreshed} refreshed, "
-                f"{unchanged} unchanged/skipped.\nSaved in: {RAW_DIR}"
+                f"{unchanged} unchanged/skipped.\nSaved in: {RAW_DIR}" + self.failure_note(failed)
             )
         except Exception as exc:
             self.set_status(f"CSV sync failed: {exc}")
@@ -157,12 +163,15 @@ class LibraryRegisterApp:
             return
         self.set_status("Converting CSV files to Excel workbooks...")
         try:
-            created, refreshed, skipped = convert_all_daily_csvs()
+            created, refreshed, skipped, failed = convert_all_daily_csvs()
+            if failed and not (created or refreshed or skipped):
+                raise RuntimeError("; ".join(failed))
             self.converted = True
             self.show_page(3)
             self.set_status(
                 f"Excel conversion successful. Created: {created}; refreshed (latest 3): {refreshed}; "
                 f"older existing workbooks kept: {len(skipped)}.\nSaved in: {EXCEL_DIR}"
+                + self.failure_note(failed)
             )
         except Exception as exc:
             self.converted = False

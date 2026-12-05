@@ -430,8 +430,14 @@ def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
         return False
 
 
-def convert_all_daily_csvs() -> tuple[int, int, list[str]]:
-    """Convert daily CSVs; refresh the newest three workbooks when needed."""
+def convert_all_daily_csvs() -> tuple[int, int, list[str], list[str]]:
+    """Convert daily CSVs; refresh the newest three workbooks when needed.
+
+    Returns:
+        (created_count, refreshed_count, skipped_names, failed)
+        ``failed`` lists "file: reason" for CSVs that could not be converted;
+        one bad file does not stop the others from being converted.
+    """
     csv_files = []
 
     for path in RAW_DIR.glob("*.csv"):
@@ -450,6 +456,7 @@ def convert_all_daily_csvs() -> tuple[int, int, list[str]]:
     created = 0
     refreshed = 0
     skipped: list[str] = []
+    failed: list[str] = []
 
     for _, csv_path in csv_files:
         xlsx_path = EXCEL_DIR / f"{csv_path.stem}.xlsx"
@@ -468,14 +475,23 @@ def convert_all_daily_csvs() -> tuple[int, int, list[str]]:
             skipped.append(xlsx_path.name)
             continue
 
-        build_daily_workbook(csv_path, xlsx_path)
+        try:
+            build_daily_workbook(csv_path, xlsx_path)
+        except Exception as exc:
+            reason = str(exc)
+            failed.append(
+                reason
+                if reason.startswith(csv_path.name)
+                else f"{csv_path.name}: {reason}"
+            )
+            continue
 
         if existed:
             refreshed += 1
         else:
             created += 1
 
-    return created, refreshed, skipped
+    return created, refreshed, skipped, failed
 
 
 # ---------------------------------------------------------------------------
@@ -1027,12 +1043,16 @@ def validate_daily_csv(data: bytes, filename: str) -> None:
 
 def sync_remote_csvs(
     protocol: DeviceProtocol,
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, list[str]]:
     """
     Download missing historic CSVs and refresh the latest three files.
 
+    A file whose content fails validation is not saved and does not stop the
+    remaining files from syncing. Connection errors still abort the sync.
+
     Returns:
-        (downloaded_count, refreshed_count, unchanged_count)
+        (downloaded_count, refreshed_count, unchanged_count, failed)
+        ``failed`` lists "file: reason" for files rejected by validation.
     """
     remote_files = protocol.list_files()
 
@@ -1053,6 +1073,7 @@ def sync_remote_csvs(
     downloaded = 0
     unchanged = 0
     refreshed = 0
+    failed: list[str] = []
 
     for filename, size in sorted_remote:
         destination = RAW_DIR / filename
@@ -1067,7 +1088,12 @@ def sync_remote_csvs(
             continue
 
         data = protocol.download_file(filename, size)
-        validate_daily_csv(data, filename)
+
+        try:
+            validate_daily_csv(data, filename)
+        except ValueError as exc:
+            failed.append(str(exc))
+            continue
 
         if (
             destination.exists()
@@ -1086,4 +1112,4 @@ def sync_remote_csvs(
         else:
             downloaded += 1
 
-    return downloaded, refreshed, unchanged
+    return downloaded, refreshed, unchanged, failed
