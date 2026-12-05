@@ -4,15 +4,8 @@ Keep this file focused on widgets, callbacks, and user interaction.
 Business logic and file/serial operations are imported from the backend module.
 Run with: py library_register_gui.py
 
-Layout: a grey sidebar with small coloured icon
-squares and an accent-coloured selection; a content pane with a header card,
-white bordered form boxes, regular-size push buttons with the blue default
-button on the right, and a sheet that drops over the dimmed window for the
-report form. Motion uses damped springs and follows the system's
-"Animation effects" setting.
-
-Pillow (pip install pillow) is optional. With it the sheet dims a capture of
-the window and casts a soft shadow; without it the backdrop is a flat tint.
+Animations follow the system's "Animation effects" setting.
+Pillow (pip install pillow) is optional.
 """
 
 from __future__ import annotations
@@ -182,7 +175,7 @@ def _rgb(colour: str) -> tuple[int, int, int]:
 
 
 def _mix(a: str, b: str, t: float) -> str:
-    """Blend two hex colours; t is clamped to 0..1 so springs may overshoot."""
+    """Blend two hex colours; t is clamped to 0..1."""
     t = min(max(t, 0.0), 1.0)
     return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(_rgb(a), _rgb(b)))
 
@@ -225,13 +218,7 @@ def _motion_allowed() -> bool:
 
 
 class Spring:
-    """Moves one number to a target like a damped spring, a frame at a time.
-
-    ``response`` is roughly the seconds per oscillation and ``damping`` the
-    damping ratio: 1 settles without overshoot, lower values bounce. A new
-    target keeps the current velocity, so interrupted motion stays smooth.
-    When motion is off, values jump straight to their target.
-    """
+    """Animates one number toward a target. When motion is off, it jumps there."""
 
     enabled = True
     FRAME_MS = 16
@@ -255,7 +242,7 @@ class Spring:
         self.response = response
         self.damping = damping
         self._job: str | None = None
-        self._generation = 0  # bumped by cancel() so a running frame knows to stop
+        self._generation = 0
         self._last = 0.0
         self._on_done: Callable[[], None] | None = None
 
@@ -313,7 +300,7 @@ class Spring:
     def _tick(self) -> None:
         self._job = None
         now = time.perf_counter()
-        elapsed = min(now - self._last, 1 / 20)  # after a stall, slow down rather than jump
+        elapsed = min(now - self._last, 1 / 20)
         self._last = now
 
         omega = 2 * math.pi / self.response
@@ -375,8 +362,7 @@ class Fonts:
 
 
 class Hairline(tk.Frame):
-    """A 1 px separator. CTkFrame does not draw at 1 px, so use a Tk frame
-    and recolour it when the appearance mode changes."""
+    """A 1 px separator."""
 
     def __init__(self, parent, colour: tuple[str, str] = TOKENS["separator"]) -> None:
         super().__init__(parent, height=1, width=1, bd=0, highlightthickness=0)
@@ -462,8 +448,6 @@ def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = Fal
 
 class SidebarItem(ctk.CTkFrame):
     """A sidebar row: small icon square, title, trailing check when done.
-
-    The selection fill fades in and out on a spring rather than snapping.
     """
 
     def __init__(self, parent, fonts: Fonts, title: str, icon_text: str, icon_colour: str, command) -> None:
@@ -535,27 +519,52 @@ class SidebarItem(ctk.CTkFrame):
 # ---------------------------------------------------------------------------
 # Sheet
 # ---------------------------------------------------------------------------
-class Sheet:
-    """A modal sheet drawn inside the window.
+def _repaint_now(widget: tk.Misc, area: tuple[int, int, int, int] | None = None) -> None:
+    """Draw ``widget`` and what is in it now. ``area`` is (x, y, width, height)."""
+    pending = [(widget, area)]
+    while pending:
+        item, rect = pending.pop()
+        if rect is None:
+            children = reversed(tk.Misc.winfo_children(item))
+            pending.extend((child, None) for child in children if child.winfo_ismapped())
+            rect = (0, 0, item.winfo_width(), item.winfo_height())
+        try:
+            item.event_generate("<Expose>", x=rect[0], y=rect[1], width=rect[2], height=rect[3])
+        except tk.TclError:
+            pass
+    widget.update_idletasks()
 
-    The window is captured and covered by a canvas that shows the capture.
-    The capture dims while the sheet drops in from the top edge on a spring;
-    the sheet has a hairline outline and a soft shadow. Build the form in
-    ``.content``, then call ``present``. Escape cancels, Return confirms.
+
+class Sheet:
+    """A modal sheet that opens from the control that opened it.
+
+    Build the form in ``.content``, then call ``present``. Escape cancels,
+    Return confirms.
     """
 
     WIDTH = 440  # content width, logical px
     INSET = 6  # gap between the sheet edge and the content, logical px
     RADIUS = 12
     MARGIN = 40  # room around the sheet for its shadow, logical px
-    DIM_STEPS = 10
+    GAP = 10  # space between the anchor and the sheet, logical px
+    DIM_STEPS = 8
+    REVEAL = 0.97
 
-    def __init__(self, app: ctk.CTk, *, on_cancel: Callable[[], None], on_confirm: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        app: ctk.CTk,
+        *,
+        anchor: tk.Misc | None,
+        on_cancel: Callable[[], None],
+        on_confirm: Callable[[], None],
+    ) -> None:
         self.app = app
+        self.anchor = anchor
         self.on_cancel = on_cancel
         self.on_confirm = on_confirm
         self.closing = False
-        self.presented = False
+        self.removed = False
+        self.content_shown = False
         self.dark = _is_dark()
         self.scale = ctk.ScalingTracker.get_widget_scaling(app)
         self.dim_amount = 0.42 if self.dark else 0.26
@@ -564,10 +573,16 @@ class Sheet:
         self.width = max(app.winfo_width(), 1)
         self.height = max(app.winfo_height(), 1)
         self.capture = self._capture()
-        self._dim_images: dict[int, object] = {}
+        self._dim_levels: list = [self.capture] + [None] * self.DIM_STEPS
+        self._backdrop_photo = None
         self._dim_step = -1
-        self._drawn_at = (0, 0)
+        if self.capture is not None:
+            threading.Thread(target=self._make_dim_levels, args=(self.capture, self._dim_levels), daemon=True).start()
         self.offset_x = 0.0
+        self.snapshot = None
+        self._paint_pending = False
+        self._shape_key: tuple | None = None
+        self._after_close: Callable[[], None] | None = None
 
         content_colour = _pick(TOKENS["content"])
         self.canvas = tk.Canvas(
@@ -579,17 +594,17 @@ class Sheet:
             bg=_mix(content_colour, "#000000", self.dim_amount) if self.capture else content_colour,
         )
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
-        tk.Misc.tkraise(self.canvas)  # Canvas.lift() raises canvas items, not the widget
-        self.backdrop_item = self.canvas.create_image(0, 0, anchor="nw")
+        tk.Misc.tkraise(self.canvas)
+        self.canvas.create_image(0, 0, anchor="nw", tags="backdrop")
         self._set_dim(0.0)
 
-        self.content = ctk.CTkFrame(self.canvas, fg_color=TOKENS["sheet"], corner_radius=0)
+        self.content = ctk.CTkFrame(app, fg_color=TOKENS["sheet"], bg_color=TOKENS["sheet"], corner_radius=0)
         self.content.grid_columnconfigure(0, weight=1)
-        self.content_item = self.canvas.create_window(
-            0, -10000, anchor="nw", window=self.content, width=self._px(self.WIDTH)
-        )
+        tk.Misc.lower(self.content, self.canvas)
+        self._content_at: tuple[int, int] | None = None
 
-        self.drop = Spring(self.canvas, self._on_drop, response=0.44, damping=0.76)
+        self.reach = Spring(self.canvas, self._on_spring, response=0.36, damping=0.74)
+        self.spread = Spring(self.canvas, self._on_spring, response=0.40, damping=0.8)
         self.shaker = Spring(self.canvas, self._on_shake, response=0.16, damping=0.22, precision=0.3)
 
     # -- geometry -------------------------------------------------------
@@ -597,8 +612,7 @@ class Sheet:
         return round(logical * self.scale)
 
     def _capture(self):
-        """A picture of the window as it is now, or None to use a flat tint."""
-        if Image is None or sys.platform == "darwin":  # capture there needs screen-recording permission
+        if Image is None or sys.platform == "darwin":
             return None
         try:
             x, y = self.app.winfo_rootx(), self.app.winfo_rooty()
@@ -610,53 +624,168 @@ class Sheet:
             return None
         if shot.size != (self.width, self.height):
             shot = shot.resize((self.width, self.height))
-        # If something else was captured (a window on top, a blank screen),
-        # the sidebar will not be where it should be: fall back to the tint.
         probe = shot.getpixel((self._px(5), self.height // 2))
         if max(abs(a - b) for a, b in zip(probe, _rgb(_pick(TOKENS["sidebar"])))) > 16:
             return None
         return shot
 
+    def _grab_content(self):
+        if Image is None or sys.platform == "darwin":
+            return None
+        try:
+            x, y = self.content.winfo_rootx(), self.content.winfo_rooty()
+            w, h = self.content.winfo_width(), self.content.winfo_height()
+            shot = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=sys.platform.startswith("win")).convert("RGB")
+        except Exception:
+            return None
+        if shot.getpixel((1, 1)) != _rgb(_pick(TOKENS["sheet"])):
+            return None
+        return shot
+
+    def _anchor_rect(self) -> tuple[int, int, int, int] | None:
+        anchor = self.anchor
+        try:
+            if anchor is None or not anchor.winfo_ismapped():
+                return None
+            x = anchor.winfo_rootx() - self.app.winfo_rootx()
+            y = anchor.winfo_rooty() - self.app.winfo_rooty()
+            return x, y, x + anchor.winfo_width(), y + anchor.winfo_height()
+        except tk.TclError:
+            return None
+
     def _layout(self) -> None:
-        self.rest_x = (self.width - self.body_w) // 2
-        self.rest_y = max(self._px(24), round((self.height - self.body_h) * 0.3))
-        self.hidden_y = -(self.body_h + self.margin)
+        """Where the sheet rests and where it opens from."""
+        edge = self._px(16)
+        w, h = self.body_w, self.body_h
+        anchor = self._anchor_rect()
+        if anchor is None:
+            ax0 = ax1 = self.width // 2
+            ay0 = ay1 = self.height // 2
+        else:
+            ax0, ay0, ax1, ay1 = anchor
+        middle = (ay0 + ay1) / 2
+        right = ax0 - self._px(self.GAP)
+
+        if anchor is not None and right - w >= edge:
+            # Beside the anchor, on its left, centred on it where the window allows.
+            top = min(max(round(middle - h / 2), edge), self.height - h - edge)
+            self.rest = (right - w, top)
+        else:
+            self.rest = ((self.width - w) // 2, max(edge, round((self.height - h) * 0.3)))
+            right = min(max(right, self.rest[0] + self._px(4)), self.rest[0] + w)
+        half = max((ay1 - ay0) / 2, self._px(12))
+        self.start = (right - self._px(4), middle - half, right, middle + half)
+
+    def _rect(self) -> tuple[int, int, int, int]:
+        sx0, sy0, sx1, sy1 = self.start
+        fx0, fy0 = self.rest
+        fx1, fy1 = fx0 + self.body_w, fy0 + self.body_h
+        reach, spread = self.reach.value, self.spread.value
+        shift = round(self.offset_x)
+        x0 = round(sx0 + (fx0 - sx0) * reach) + shift
+        x1 = round(sx1 + (fx1 - sx1) * reach) + shift
+        y0 = round(sy0 + (fy0 - sy0) * spread)
+        y1 = round(sy1 + (fy1 - sy1) * spread)
+        return x0, y0, max(x1, x0 + 2), max(y1, y0 + 2)
+
+    # -- painting -------------------------------------------------------
+    def _on_spring(self, _value: float) -> None:
+        if not self._paint_pending:
+            self._paint_pending = True
+            self.canvas.after_idle(self._paint)
+
+    def _on_shake(self, value: float) -> None:
+        self.offset_x = value
+        self._on_spring(value)
 
     def _paint(self) -> None:
-        progress = self.drop.value
-        x = self.rest_x + round(self.offset_x)
-        y = round(self.hidden_y + (self.rest_y - self.hidden_y) * progress)
-        self.canvas.move("sheet", x - self._drawn_at[0], y - self._drawn_at[1])
-        self._drawn_at = (x, y)
+        self._paint_pending = False
+        if self.removed or not self.canvas.winfo_exists():
+            return
+        reach, spread = self.reach.value, self.spread.value
+        x0, y0, x1, y1 = self._rect()
+        w, h = x1 - x0, y1 - y0
+
+        settle = min(max(min(reach, spread), 0.0), 1.0)
+        radius = (min(w, h) / 2) * (1 - settle) + self._px(self.RADIUS) * settle
+        radius = round(min(radius, min(w, h) / 2))
+        fade = min(max((min(reach, spread) - 0.25) / 0.5, 0.0), 1.0) if self.snapshot is not None else 0.0
+        still = not (self.reach.running or self.spread.running or self.closing)
+        self._set_dim(reach)
+        self._draw_shape(x0, y0, w, h, radius, fade, smooth=still)
+        self._place_content()
+        if not self.closing and not self.content_shown and min(reach, spread) >= self.REVEAL:
+            self._reveal()
+
+        if self.closing and reach < 0.02 and spread < 0.05:
+            self._remove()
+
+    def _place_content(self) -> None:
         inset = self._px(self.INSET)
-        self.canvas.coords(self.content_item, x + inset, y + inset)
-        self._set_dim(progress)
+        at = (self.rest[0] + round(self.offset_x) + inset, self.rest[1] + inset)
+        if at != self._content_at:
+            self._content_at = at
+            tk.Place.place_configure(self.content, x=at[0], y=at[1], width=self._px(self.WIDTH))
+
+    def _reveal(self) -> None:
+        """Show the form."""
+        self.content_shown = True
+        tk.Misc.tkraise(self.content)
+        _repaint_now(self.content)
 
     def _set_dim(self, progress: float) -> None:
         step = round(min(max(progress, 0.0), 1.0) * self.DIM_STEPS)
         if step == self._dim_step:
             return
         self._dim_step = step
-        amount = self.dim_amount * step / self.DIM_STEPS
         if self.capture is None:
-            self.canvas.configure(bg=_mix(_pick(TOKENS["content"]), "#000000", amount))
+            self.canvas.configure(bg=self._dim_tint())
             return
-        image = self._dim_images.get(step)
-        if image is None:
-            lut = [round(v * (1 - amount)) for v in range(256)] * 3
-            image = ImageTk.PhotoImage(self.capture.point(lut), master=self.canvas)
-            self._dim_images[step] = image
-        self.canvas.itemconfigure(self.backdrop_item, image=image)
+        level = self._dim_level(step)
+        if self._backdrop_photo is None:
+            self._backdrop_photo = ImageTk.PhotoImage(level, master=self.canvas)
+            self.canvas.itemconfigure("backdrop", image=self._backdrop_photo)
+        else:
+            self._backdrop_photo.paste(level)
 
-    # -- drawing --------------------------------------------------------
-    def _draw_sheet(self) -> None:
-        """Draw the sheet's shadow, outline and fill at (0, 0), tagged "sheet"."""
-        w, h, m = self.body_w, self.body_h, self.margin
-        radius = self._px(self.RADIUS)
+    def _dimmed(self, capture, step: int):
+        amount = self.dim_amount * step / self.DIM_STEPS
+        return capture.point([round(v * (1 - amount)) for v in range(256)] * 3)
+
+    def _make_dim_levels(self, capture, levels: list) -> None:
+        for step in range(1, len(levels)):
+            if levels[step] is None:
+                levels[step] = self._dimmed(capture, step)
+
+    def _dim_level(self, step: int):
+        level = self._dim_levels[step]
+        if level is None:
+            level = self._dim_levels[step] = self._dimmed(self.capture, step)
+        return level
+
+    def _dim_now(self) -> float:
+        return self.dim_amount * self._dim_step / self.DIM_STEPS
+
+    def _dim_tint(self) -> str:
+        return _mix(_pick(TOKENS["content"]), "#000000", self._dim_now())
+
+    def _backdrop(self, box: tuple[int, int, int, int]):
+        """The backdrop inside ``box`` (left, top, right, bottom)."""
+        if self.capture is None:
+            return Image.new("RGB", (box[2] - box[0], box[3] - box[1]), self._dim_tint())
+        return self._dim_level(self._dim_step).crop(box)
+
+    def _draw_shape(self, x: int, y: int, w: int, h: int, radius: int, fade: float, smooth: bool) -> None:
+        """Draw the sheet at (x, y)."""
+        key = (x, y, w, h, radius, round(fade, 2), smooth, self._dim_step)
+        m = self.margin
+        if key == self._shape_key:
+            return
+        self._shape_key = key
+        self.canvas.delete("sheet")
         fill = _pick(TOKENS["sheet"])
 
         if Image is None:
-            # Flat fallback: stepped shadow and a smoothed polygon outline.
             backdrop = _mix(_pick(TOKENS["content"]), "#000000", self.dim_amount)
             drop = self._px(6)
             for grow, strength in ((self._px(8), 0.05), (self._px(4), 0.09), (self._px(1), 0.16)):
@@ -664,25 +793,32 @@ class Sheet:
                                  fill=_mix(backdrop, "#000000", strength))
             self._round_rect(0, 0, w, h, radius, fill=fill,
                              outline=_mix(backdrop, "#000000", 0.45 if self.dark else 0.18))
+            self.canvas.move("sheet", x, y)
             return
 
-        shadow = Image.new("L", (w + 2 * m, h + 2 * m), 0)
-        layers = ((12, 18, 0.55), (1, 1.5, 0.35)) if self.dark else ((12, 16, 0.24), (1, 1.5, 0.12))
-        for drop, blur, strength in layers:
-            layer = Image.new("L", shadow.size, 0)
-            ImageDraw.Draw(layer).rounded_rectangle(
-                (m, m + self._px(drop), m + w - 1, m + h - 1 + self._px(drop)),
-                radius,
-                fill=round(255 * strength),
+        size = (w + 2 * m, h + 2 * m)
+        (drop, blur, strength), (cdrop, _cblur, cstrength) = (
+            ((12, 18, 0.55), (1, 1.5, 0.35)) if self.dark else ((12, 16, 0.24), (1, 1.5, 0.12))
+        )
+        q = 4
+        small = Image.new("L", (size[0] // q + 1, size[1] // q + 1), 0)
+        ImageDraw.Draw(small).rounded_rectangle(
+            (m / q, (m + self._px(drop)) / q, (m + w) / q, (m + h + self._px(drop)) / q),
+            radius / q,
+            fill=round(255 * strength),
+        )
+        shadow = small.filter(ImageFilter.GaussianBlur(blur * self.scale / q)).resize(size, Image.BILINEAR)
+        if smooth:
+            contact = Image.new("L", size, 0)
+            ImageDraw.Draw(contact).rounded_rectangle(
+                (m, m + self._px(cdrop), m + w - 1, m + h - 1 + self._px(cdrop)), radius, fill=round(255 * cstrength)
             )
-            shadow = ImageChops.add(shadow, layer.filter(ImageFilter.GaussianBlur(blur * self.scale)))
-        image = Image.new("RGBA", shadow.size, (0, 0, 0, 0))
+            shadow = ImageChops.add(shadow, contact.filter(ImageFilter.BoxBlur(1)))
+        image = Image.new("RGBA", size, (0, 0, 0, 0))
         image.putalpha(shadow)
 
-        # The body is drawn 4x large and scaled down so the corners are smooth.
-        # Rings from the edge in: outline, (dark only) a faint inner highlight, fill.
-        k = 4
-        line = max(1, self._px(1)) * k
+        k = max(2, round(4 / self.scale)) if smooth else 1
+        line = max(1, self._px(1))
         rings = [(0, 0, 0, 190)] if self.dark else [(0, 0, 0, 48)]
         if self.dark:
             rings.append((*_rgb(_mix(fill, "#FFFFFF", 0.14)), 255))
@@ -690,16 +826,33 @@ class Sheet:
         body = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
         draw = ImageDraw.Draw(body)
         for index, colour in enumerate(rings):
-            inset = index * line
-            draw.rounded_rectangle(
-                (inset, inset, w * k - 1 - inset, h * k - 1 - inset),
-                max(radius * k - inset, 0),
-                fill=colour,
-            )
-        image.alpha_composite(body.resize((w, h), Image.LANCZOS), (m, m))
+            inset = index * line * k
+            if w * k - 1 - inset > inset and h * k - 1 - inset > inset:
+                draw.rounded_rectangle(
+                    (inset, inset, w * k - 1 - inset, h * k - 1 - inset),
+                    max(radius * k - inset, 0),
+                    fill=colour,
+                )
+        if k > 1:
+            body = body.resize((w, h), Image.LANCZOS)
 
-        self.sheet_image = ImageTk.PhotoImage(image, master=self.canvas)
-        self.canvas.create_image(-m, -m, anchor="nw", image=self.sheet_image, tags="sheet")
+        if fade > 0:
+            inset = (len(rings) - 1) * line
+            clip = Image.new("L", (w, h), 0)
+            if w - 1 - inset > inset and h - 1 - inset > inset:
+                ImageDraw.Draw(clip).rounded_rectangle(
+                    (inset, inset, w - 1 - inset, h - 1 - inset), max(radius - inset, 0), fill=round(255 * fade)
+                )
+            dx = self.rest[0] + self._px(self.INSET) + round(self.offset_x) - x
+            dy = self.rest[1] + self._px(self.INSET) - y
+            snap = self.snapshot
+            body.paste(snap, (dx, dy), clip.crop((dx, dy, dx + snap.width, dy + snap.height)))
+
+        image.alpha_composite(body, (m, m))
+        under = self._backdrop((x - m, y - m, x - m + size[0], y - m + size[1])).convert("RGBA")
+        under.alpha_composite(image)
+        self.sheet_image = ImageTk.PhotoImage(under.convert("RGB"), master=self.canvas)
+        self.canvas.create_image(x - m, y - m, anchor="nw", image=self.sheet_image, tags="sheet")
 
     def _round_rect(self, x0: int, y0: int, x1: int, y1: int, r: int, **options) -> None:
         points = (x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
@@ -713,49 +866,51 @@ class Sheet:
         self.body_w = self._px(self.WIDTH) + 2 * inset
         self.body_h = self.content.winfo_reqheight() + 2 * inset
         self.margin = self._px(self.MARGIN)
-        self._draw_sheet()
         self._layout()
-        self.presented = True
 
-        # Freeze the window size while the backdrop is a still picture.
-        # tk's own call: CTk's resizable() briefly hides the window on Windows.
         self._resizable = tuple(bool(v) for v in tk.Wm.wm_resizable(self.app))
         tk.Wm.wm_resizable(self.app, False, False)
-        for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
-                                 ("<KP_Enter>", self.on_confirm)):
-            self.app.bind(sequence, lambda _e, act=action: None if self.closing else act())
+        self._keys = [
+            (sequence, self.app.bind(sequence, lambda _e, act=action: None if self.closing else act()))
+            for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
+                                     ("<KP_Enter>", self.on_confirm))
+        ]
         self.canvas.bind("<Configure>", self._on_resize)
 
         self._paint()
-        self.drop.animate_to(1.0)
+        self.reach.animate_to(1.0)
+        if Spring.enabled:
+            self.canvas.after(50, lambda: None if self.closing else self.spread.animate_to(1.0))
+        else:
+            self.spread.animate_to(1.0)
         if focus is not None:
             focus.focus_set()
 
     def dismiss(self, then: Callable[[], None] | None = None) -> None:
-        """Slide the sheet back up, undim, remove the overlay, then call ``then``."""
+        """Close the sheet, then call ``then``."""
         if self.closing:
             return
         self.closing = True
         self._after_close = then
-        for sequence in ("<Escape>", "<Return>", "<KP_Enter>"):
-            self.app.unbind(sequence)
+        for sequence, funcid in self._keys:
+            self.app.unbind(sequence, funcid)
         self.shaker.cancel()
-        self.drop.animate_to(0.0, response=0.3, damping=1.0, on_done=self._remove)
+        if self.content_shown:
+            self.snapshot = self._grab_content()
+            self.content_shown = False
+            self._paint()
+            tk.Misc.lower(self.content, self.canvas)
+            x, y = self.content.winfo_x(), self.content.winfo_y()
+            _repaint_now(self.canvas, (x, y, self.content.winfo_width(), self.content.winfo_height()))
+        self.spread.animate_to(0.0, response=0.3, damping=1.0)
+        if Spring.enabled:
+            self.canvas.after(70, lambda: self.reach.animate_to(0.0, response=0.3, damping=1.0))
+        else:
+            self.reach.animate_to(0.0)
 
     def shake(self) -> None:
         """Side-to-side shake for input that cannot be accepted."""
         self.shaker.animate_to(0.0, velocity=self._px(760))
-
-    def _on_drop(self, _value: float) -> None:
-        self._paint()
-        # A critically damped close has a long, invisible tail: stop once it is out of view.
-        if self.closing and self.drop.value < 0.02:
-            self.drop.cancel()
-            self._remove()
-
-    def _on_shake(self, value: float) -> None:
-        self.offset_x = value
-        self._paint()
 
     def _on_resize(self, event: tk.Event) -> None:
         if (event.width, event.height) != (self.width, self.height):
@@ -764,10 +919,16 @@ class Sheet:
             self._paint()
 
     def _remove(self) -> None:
-        if not self.canvas.winfo_exists():
+        if self.removed:
             return
+        self.removed = True
+        self.reach.cancel()
+        self.spread.cancel()
         tk.Wm.wm_resizable(self.app, *self._resizable)
+        self.content.destroy()
         self.canvas.destroy()
+        self._dim_levels = []
+        self._backdrop_photo = self.sheet_image = self.capture = self.snapshot = None
         self.app.focus_set()
         if self._after_close is not None:
             self._after_close()
@@ -785,16 +946,23 @@ class ReportSheet:
         end_default: str,
         on_submit: Callable[[date, date, Path], None],
         on_closed: Callable[[], None],
+        anchor: tk.Misc | None = None,
     ) -> None:
         self.fonts = app.fonts
         self.on_submit = on_submit
         self.on_closed = on_closed
-        self.sheet = Sheet(app, on_cancel=self.cancel, on_confirm=self._handle_submit)
+        self.sheet = Sheet(app, anchor=anchor, on_cancel=self.cancel, on_confirm=self._handle_submit)
         self._build_layout(self.sheet.content, start_default, end_default)
         self.sheet.present(focus=self.start_entry)
 
     def cancel(self) -> None:
-        self.sheet.dismiss(then=self.on_closed)
+        self._dismiss(then=self.on_closed)
+
+    def _dismiss(self, then: Callable[[], None]) -> None:
+        for var, name in self._traces:
+            var.trace_remove("write", name)
+        self._traces = []
+        self.sheet.dismiss(then=then)
 
     def _field(self, cell, row: int, label: str, var, placeholder: str, width: int, separator: bool) -> ctk.CTkEntry:
         ctk.CTkLabel(cell, text=label, font=self.fonts.body, text_color=TOKENS["label"], anchor="w").grid(
@@ -864,8 +1032,10 @@ class ReportSheet:
         push_button(buttons, f, "Cancel", self.cancel, width=90).grid(row=0, column=0, padx=(0, 10))
         push_button(buttons, f, "Create", self._handle_submit, default=True, width=90).grid(row=0, column=1)
 
-        for var in (self.start_var, self.end_var, self.name_var):
-            var.trace_add("write", lambda *_args: self._clear_error())
+        self._traces = [
+            (var, var.trace_add("write", lambda *_args: self._clear_error()))
+            for var in (self.start_var, self.end_var, self.name_var)
+        ]
 
     def _clear_error(self) -> None:
         self.message.configure(text=self.NOTE, text_color=TOKENS["secondary"])
@@ -935,7 +1105,7 @@ class ReportSheet:
             self.on_closed()
             self.on_submit(start_date, end_date, output_path)
 
-        self.sheet.dismiss(then=submit)
+        self._dismiss(then=submit)
 
 
 # ---------------------------------------------------------------------------
@@ -981,6 +1151,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.sidebar_items: dict[int, SidebarItem] = {}
         self.pages: dict[int, ctk.CTkFrame] = {}
         self.action_buttons: list[ctk.CTkButton] = []
+        self.primary_buttons: dict[int, ctk.CTkButton] = {}
         self.default_buttons: list[ctk.CTkButton] = []
 
         self._build_ui()
@@ -1074,7 +1245,6 @@ class LibraryRegisterApp(ctk.CTk):
         holder.grid_columnconfigure(0, weight=1)
         holder.grid_rowconfigure(0, weight=1)
 
-        # Pages are placed (not gridded) so they can slide; the area clips them.
         page_area = ctk.CTkFrame(holder, fg_color="transparent", corner_radius=0)
         page_area.grid(row=0, column=0, sticky="nsew")
         self._page_slide = Spring(self, self._place_page, response=0.42, damping=0.86, precision=0.003)
@@ -1189,6 +1359,7 @@ class LibraryRegisterApp(ctk.CTk):
         primary_btn.grid(row=0, column=col)
         self.action_buttons.append(primary_btn)
         self.default_buttons.append(primary_btn)
+        self.primary_buttons[step] = primary_btn
 
         return page
 
@@ -1200,7 +1371,6 @@ class LibraryRegisterApp(ctk.CTk):
         cell.grid_columnconfigure(0, weight=0)
         cell.grid_columnconfigure(1, weight=1)
 
-        # The dot sits centred in a fixed square so it can pop without moving the text.
         dot_holder = ctk.CTkFrame(cell, fg_color="transparent", corner_radius=0, width=16, height=16)
         dot_holder.grid(row=0, column=0, padx=(8, 0), pady=(11, 0), sticky="n")
         self.status_dot = ctk.CTkFrame(dot_holder, width=8, height=8, corner_radius=4, fg_color=TOKENS["accent"])
@@ -1276,7 +1446,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.show_page(step_num)
 
     def show_page(self, page_number: int, animate: bool = True) -> None:
-        """Show a step's page; it slides in from the side of travel."""
+        """Show a step's page."""
         previous = self.current_step
         self.current_step = page_number
         for num, frame in self.pages.items():
@@ -1532,7 +1702,14 @@ class LibraryRegisterApp(ctk.CTk):
         )
         start_value = dates[0].isoformat() if dates else date.today().isoformat()
         end_value = dates[-1].isoformat() if dates else date.today().isoformat()
-        self.report_sheet = ReportSheet(self, start_value, end_value, self._create_report, self._on_report_sheet_closed)
+        self.report_sheet = ReportSheet(
+            self,
+            start_value,
+            end_value,
+            self._create_report,
+            self._on_report_sheet_closed,
+            anchor=self.primary_buttons.get(3),
+        )
 
     def _on_report_sheet_closed(self) -> None:
         self.report_sheet = None
