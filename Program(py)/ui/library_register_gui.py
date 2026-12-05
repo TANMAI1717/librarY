@@ -83,6 +83,7 @@ TOKENS: dict[str, tuple[str, str]] = {
     "icon_green": ("#34C759", "#30D158"),
     "icon_orange": ("#FF9500", "#FF9F0A"),
     "icon_grey": ("#AEAEB2", "#636366"),
+    "icon_red": ("#FF3B30", "#FF453A"),
     # Segmented choices in a sheet.
     "segment_track": ("#E3E3E6", "#2A2A2C"),
     "segment_hover": ("#D8D8DC", "#323234"),
@@ -119,6 +120,12 @@ SYMBOLS = {
     "bar_chart": "\ue26b",
     "check": "\ue668",
     "settings": "\ue8b8",
+    "bluetooth_off": "\ue1a9",
+    "inbox": "\ue156",
+    "lock": "\ue897",
+    "warning": "\ue002",
+    "error": "\ue000",
+    "event_busy": "\ue615",
 }
 
 BOX_CORNER = 10
@@ -215,6 +222,13 @@ def _open_directory(path: Path) -> None:
         subprocess.Popen(["open", str(target)])
     else:
         subprocess.Popen(["xdg-open", str(target)])
+
+
+BLUETOOTH_SETTINGS = sys.platform.startswith("win")  # a page the app can open
+
+
+def _open_bluetooth_settings() -> None:
+    os.startfile("ms-settings:bluetooth")  # type: ignore[attr-defined]
 
 
 def _is_dark() -> bool:
@@ -591,6 +605,68 @@ class Box(ctk.CTkFrame):
         self.body.grid_columnconfigure(0, weight=1)
 
 
+class Notice(Box):
+    """A problem or an empty result, explained on the page with what to do next."""
+
+    def __init__(
+        self,
+        parent,
+        fonts: Fonts,
+        *,
+        symbol: str,
+        colour: str,
+        title: str,
+        body: str,
+        steps: tuple[str, ...] = (),
+        details: str = "",
+        action: tuple[str, Callable[[], None]] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        cell = self.body
+        cell.grid_columnconfigure(0, weight=0)
+        cell.grid_columnconfigure(1, weight=1)
+        wrap = CONTENT_WIDTH - (190 if action else 80)
+
+        IconTile(cell, fonts, symbol, "!", colour, 32, 8, 20).grid(
+            row=0, column=0, rowspan=4, padx=(12, 14), pady=10, sticky="n"
+        )
+        ctk.CTkLabel(cell, text=title, font=fonts.headline, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=1, pady=(10, 0), sticky="w"
+        )
+        self._texts: list[ctk.CTkLabel] = []
+        self._button: ctk.CTkButton | None = None
+        lines = [(body, fonts.callout, "secondary")]
+        if steps:
+            lines.append(("\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)), fonts.callout, "label"))
+        if details:
+            lines.append((details, fonts.footnote, "tertiary"))
+        for row, (text, font, colour_name) in enumerate(lines, 1):
+            label = ctk.CTkLabel(
+                cell,
+                text=text,
+                font=font,
+                text_color=TOKENS[colour_name],
+                anchor="w",
+                justify="left",
+                wraplength=wrap,
+            )
+            label.grid(row=row, column=1, pady=(2 if row == 1 else 6, 10 if row == len(lines) else 0), sticky="w")
+            self._texts.append(label)
+        if action:
+            self._button = push_button(cell, fonts, action[0], action[1])
+            self._button.grid(row=0, column=2, rowspan=4, padx=12)
+        cell.bind("<Configure>", self._fit_text, add="+")
+
+    def _fit_text(self, event) -> None:
+        """Wrap the text to the room beside the icon and button."""
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        room = event.width / scaling - 58 - (self._button.winfo_reqwidth() / scaling + 36 if self._button else 12)
+        wrap = max(200, round(room))
+        for label in self._texts:
+            if label.cget("wraplength") != wrap:
+                label.configure(wraplength=wrap)
+
+
 class IconTile(ctk.CTkLabel):
     """A coloured rounded square with a white symbol on it."""
 
@@ -614,7 +690,7 @@ class IconTile(ctk.CTkLabel):
         # Clear space around the tile so it can grow a little.
         self.margin = margin if Image is not None else 0
         if Image is None:
-            font = fonts.icon_large if size > 30 else fonts.icon_small
+            font = fonts.icon_large if size > 40 else fonts.icon_small
             super().__init__(
                 parent,
                 text=fonts.symbol(symbol, fallback),
@@ -2224,6 +2300,10 @@ class LibraryRegisterApp(ctk.CTk):
         self.action_buttons: list[ctk.CTkButton] = []
         self.primary_buttons: dict[int, ctk.CTkButton] = {}
         self.default_buttons: list[ctk.CTkButton] = []
+        self._notices: dict[int, tuple[Notice, tuple]] = {}
+        self._notice_fade: FadeIn | None = None
+        self._notice_fading: Notice | None = None
+        self._notice_reveal = Spring(self, self._show_notice_fade, response=0.3, damping=1.0, precision=0.002)
 
         self._build_ui()
         self.show_page(1, animate=False)
@@ -2524,7 +2604,7 @@ class LibraryRegisterApp(ctk.CTk):
 
         # Actions, right-aligned with the default button last.
         actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.grid(row=3, column=0, pady=(16, 0), sticky="e")
+        actions.grid(row=4, column=0, pady=(16, 0), sticky="e")
         col = 0
         if secondary:
             secondary_btn = push_button(actions, f, secondary[0], secondary[1])
@@ -2593,11 +2673,46 @@ class LibraryRegisterApp(ctk.CTk):
                 btn.configure(fg_color=TOKENS["tertiary"] if busy else TOKENS["accent"])
         self._refresh_stepper_styles()
         if busy:
+            self._clear_notices()
             self.progress_bar.grid()
             self.progress_bar.start()
         else:
             self.progress_bar.stop()
             self.progress_bar.grid_remove()
+
+    def _show_notice(self, step: int, **notice) -> None:
+        """Explain a problem or an empty result on a step's page, above its buttons."""
+        self._clear_notice(step)
+        box = Notice(self.pages[step], self.fonts, **notice)
+        box.grid(row=3, column=0, pady=(16, 0), sticky="ew")
+        group = ([box], TOKENS["content"])
+        self._notices[step] = (box, group)
+        self._page_groups[step].insert(2, group)
+        if step == self._page_shown == self.current_step and self._page_in is None and Spring.enabled:
+            self._notice_fade, self._notice_fading = FadeIn([group]), box
+            self._notice_fade.show(0.0)
+            self._notice_reveal.set(0.0)
+            self._notice_reveal.animate_to(1.0)
+
+    def _show_notice_fade(self, progress: float) -> None:
+        if self._notice_fade is not None:
+            self._notice_fade.show(progress)
+
+    def _clear_notice(self, step: int) -> None:
+        if step not in self._notices:
+            return
+        box, group = self._notices.pop(step)
+        self._page_groups[step].remove(group)
+        if self._notice_fading is box:
+            self._notice_reveal.cancel()
+            self._notice_fade = self._notice_fading = None
+        box.destroy()
+
+    def _clear_notices(self) -> None:
+        self._notice_reveal.cancel()
+        self._notice_fade = self._notice_fading = None
+        for step in list(self._notices):
+            self._clear_notice(step)
 
     def set_status(self, message: str, level: str = "info") -> None:
         if message != self.status_label.cget("text") or level != self.status_level:
@@ -2630,6 +2745,10 @@ class LibraryRegisterApp(ctk.CTk):
     def show_page(self, page_number: int, animate: bool = True) -> None:
         """Show a step's page."""
         self._finish_page_change()
+        if self._notice_fade is not None and page_number != self._page_shown:
+            self._notice_reveal.cancel()
+            self._notice_fade.show(1.0)
+            self._notice_fade = self._notice_fading = None
         previous = self._page_shown
         self.current_step = page_number
         if animate and previous is not None and page_number != previous and Spring.enabled:
@@ -2764,12 +2883,73 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _on_device_not_found(self) -> None:
         self._set_busy(False)
-        self.show_page(1)
-        self.set_status(
-            "No reader found. Check it is switched on and paired in Settings > "
-            "Bluetooth & devices, then click Sync Visits again.",
-            level="warning",
+        self._show_notice(
+            1,
+            symbol="bluetooth_off",
+            colour="icon_orange",
+            title="Reader not found",
+            body=f"No paired Bluetooth port answered as '{DEVICE_NAME}'.",
+            steps=(
+                "Switch the reader on and keep it near this PC.",
+                "Pair it in Bluetooth settings if you haven't yet.",
+                "Click Sync Visits.",
+            ),
+            action=("Bluetooth Settings", _open_bluetooth_settings) if BLUETOOTH_SETTINGS else None,
         )
+        self.show_page(1)
+        self.set_status("No reader found.", level="warning")
+
+    def _sync_problem(self, exc: Exception, port: str | None, step: int) -> None:
+        """Explain why a sync stopped, on the page it was started from."""
+        button = "Sync Visits" if step == 1 else "Sync Again"
+        where = f" on {port}" if port else ""
+        if isinstance(exc, ValueError) and "did not report any" in str(exc):
+            self._show_notice(
+                step,
+                symbol="inbox",
+                colour="icon_grey",
+                title="No visits on the reader yet",
+                body=f"The reader{where} is connected but hasn't saved any visits. "
+                "They appear here after the first card is tapped.",
+            )
+            self.set_status("The reader has no visits yet.", level="info")
+            return
+        if isinstance(exc, PermissionError):
+            name = Path(exc.filename).name if exc.filename else "A visit file"
+            self._show_notice(
+                step,
+                symbol="lock",
+                colour="icon_orange",
+                title="A visit file is open in another app",
+                body=f"{name} couldn't be saved while another app is using it. "
+                "Files copied before it are kept.",
+                steps=("Close the file, for example in Excel.", f"Click {button}."),
+            )
+            self.set_status("The sync stopped: a file is in use.", level="error")
+            return
+        lost = isinstance(exc, (TimeoutError, serial.SerialException)) or type(exc) is OSError
+        self._show_notice(
+            step,
+            symbol="bluetooth_off" if lost else "error",
+            colour="icon_red",
+            title="Lost the connection to the reader" if lost else "The sync didn't finish",
+            body=(f"The reader{where} stopped answering partway through." if lost
+                  else f"The reader{where} answered, but a transfer went wrong.")
+            + " Files copied before that are kept.",
+            steps=(
+                "Keep the reader switched on and near this PC." if lost
+                else "If this keeps happening, switch the reader off and on again.",
+                f"Click {button}.",
+            ),
+            details=f"Details: {exc}",
+        )
+        self.set_status("The sync stopped.", level="error")
+
+    @staticmethod
+    def _skipped(failed: list[str]) -> str:
+        shown = "\n".join(failed[:3])
+        more = len(failed) - 3
+        return shown + (f"\nand {more} more" if more > 0 else "")
 
     def _on_sync_success(
         self,
@@ -2788,10 +2968,27 @@ class LibraryRegisterApp(ctk.CTk):
         self.converted = False
         self._update_connection_badge()
         self._set_busy(False)
+        if failed:
+            self._show_sync_skipped(failed)
         self.show_page(2)
+        self._sync_status(downloaded, refreshed, unchanged, failed)
+
+    def _show_sync_skipped(self, failed: list[str]) -> None:
+        count = len(failed)
+        self._show_notice(
+            2,
+            symbol="warning",
+            colour="icon_orange",
+            title=f"{count} visit file{'s were' if count > 1 else ' was'} skipped",
+            body="The other files synced. Visits in skipped files are left out of the Excel "
+            "files until they sync correctly; click Sync Again to retry.",
+            details=self._skipped(failed),
+        )
+
+    def _sync_status(self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]) -> None:
+        skipped = f", {len(failed)} skipped" if failed else ""
         self.set_status(
-            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged."
-            + self._failure_note(failed),
+            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged{skipped}.",
             level="warning" if failed else "success",
         )
 
@@ -2807,12 +3004,8 @@ class LibraryRegisterApp(ctk.CTk):
         self.protocol_client = protocol
         self._update_connection_badge()
         self._set_busy(False)
+        self._sync_problem(exc, port, 1)
         self.show_page(1)
-        self.set_status(
-            f"Found the reader on {port}, but the sync stopped: {exc}\n"
-            "Click Sync Visits to try again.",
-            level="error",
-        )
 
     def retry_sync(self) -> None:
         if self.is_busy:
@@ -2841,21 +3034,13 @@ class LibraryRegisterApp(ctk.CTk):
         self.converted = False
         self._set_busy(False)
         self._refresh_stepper_styles()
-        self.set_status(
-            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged."
-            + self._failure_note(failed),
-            level="warning" if failed else "success",
-        )
-
-    @staticmethod
-    def _failure_note(failed: list[str]) -> str:
-        if not failed:
-            return ""
-        return f"\nSkipped {len(failed)} file(s) that could not be read: " + "; ".join(failed)
+        if failed:
+            self._show_sync_skipped(failed)
+        self._sync_status(downloaded, refreshed, unchanged, failed)
 
     def _on_retry_error(self, exc: Exception) -> None:
         self._set_busy(False)
-        self.set_status(f"The sync stopped: {exc}\nClick Sync Again to retry.", level="error")
+        self._sync_problem(exc, self.device_port, 2)
 
     def convert_files(self) -> None:
         if self.is_busy:
@@ -2883,14 +3068,37 @@ class LibraryRegisterApp(ctk.CTk):
         self, created: int, refreshed: int, skipped_count: int, failed: list[str]
     ) -> None:
         if failed and not (created or refreshed or skipped_count):
-            self._on_convert_error(RuntimeError("; ".join(failed)))
+            self.converted = False
+            self._set_busy(False)
+            self._refresh_stepper_styles()
+            self._show_notice(
+                2,
+                symbol="error",
+                colour="icon_red",
+                title="No Excel files were made",
+                body="None of the visit files could be read. Fix or remove them, then click Make Excel Files.",
+                details=self._skipped(failed),
+                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+            )
+            self.set_status("No Excel files were made.", level="error")
             return
         self.converted = True
         self._set_busy(False)
+        if failed:
+            count = len(failed)
+            self._show_notice(
+                3,
+                symbol="warning",
+                colour="icon_orange",
+                title=f"{count} visit file{'s' if count > 1 else ''} couldn't be made into Excel",
+                body="Reports leave out their visits. Fix or remove them, then make the Excel files again.",
+                details=self._skipped(failed),
+                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+            )
         self.show_page(3)
+        skipped = f", {len(failed)} skipped" if failed else ""
         self.set_status(
-            f"Excel files made: {created} new, {refreshed} updated, {skipped_count} unchanged."
-            + self._failure_note(failed),
+            f"Excel files made: {created} new, {refreshed} updated, {skipped_count} unchanged{skipped}.",
             level="warning" if failed else "success",
         )
 
@@ -2898,10 +3106,37 @@ class LibraryRegisterApp(ctk.CTk):
         self.converted = False
         self._set_busy(False)
         self._refresh_stepper_styles()
-        self.set_status(
-            f"The Excel files were not made: {exc}\nFix or remove that file, then try again.",
-            level="error",
-        )
+        if isinstance(exc, ValueError) and "No dated daily CSV" in str(exc):
+            self._show_notice(
+                2,
+                symbol="inbox",
+                colour="icon_grey",
+                title="No visit files to make into Excel",
+                body="The visits folder is empty. Click Sync Again to copy visits from the reader.",
+            )
+            self.set_status("No visit files yet.", level="info")
+        elif isinstance(exc, PermissionError):
+            name = Path(exc.filename).name if exc.filename else "An Excel file"
+            self._show_notice(
+                2,
+                symbol="lock",
+                colour="icon_orange",
+                title="An Excel file is open in another app",
+                body=f"{name} couldn't be updated while it's open.",
+                steps=("Close it in Excel.", "Click Make Excel Files."),
+            )
+            self.set_status("The Excel files weren't made: a file is in use.", level="error")
+        else:
+            self._show_notice(
+                2,
+                symbol="error",
+                colour="icon_red",
+                title="The Excel files weren't made",
+                body="A visit file may be damaged. Fix or remove it, then click Make Excel Files.",
+                details=f"Details: {exc}",
+                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+            )
+            self.set_status("The Excel files weren't made.", level="error")
 
     def open_report_popup(self) -> None:
         if self.is_busy or self.report_sheet is not None:
@@ -3043,16 +3278,57 @@ class LibraryRegisterApp(ctk.CTk):
     ) -> None:
         self.reported = True
         self._set_busy(False)
-        details = f"Report saved: {output_path.name}. {visits} visits counted."
-        if unmapped:
-            details += f" {unmapped} row(s) need a department or type check (see the Unmapped sheet)."
-        if missing:
-            details += f"\nNo visit file for: {', '.join(missing)}"
-        self.set_status(details, level="warning" if unmapped else "success")
+        if not visits and not unmapped:
+            self._show_notice(
+                3,
+                symbol="event_busy",
+                colour="icon_grey",
+                title="No visits on those dates",
+                body=f"{output_path.name} was saved, but it's empty. Pick dates with visits, "
+                "or sync and make the Excel files again to include the latest ones.",
+            )
+        elif unmapped:
+            self._show_notice(
+                3,
+                symbol="warning",
+                colour="icon_orange",
+                title=f"{unmapped} visit{'s' if unmapped > 1 else ''} not counted",
+                body="Their department or visitor type isn't one the report knows. "
+                f"They're listed on the Unmapped sheet in {output_path.name}.",
+            )
+        if missing and (visits or unmapped):
+            days = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+            note = f"No visit file for {days}."
+        else:
+            note = ""
+        self.set_status(
+            f"Report saved: {output_path.name}. {visits} visits counted. {note}".strip(),
+            level="warning" if unmapped or not visits else "success",
+        )
 
     def _on_report_error(self, exc: Exception) -> None:
         self._set_busy(False)
-        self.set_status(f"The report was not saved: {exc}", level="error")
+        if isinstance(exc, PermissionError):
+            name = Path(exc.filename).name if exc.filename else "The report file"
+            self._show_notice(
+                3,
+                symbol="lock",
+                colour="icon_orange",
+                title="The report is open in another app",
+                body=f"{name} couldn't be replaced while it's open.",
+                steps=("Close it in Excel.", "Click New Report… and save again."),
+            )
+            self.set_status("The report wasn't saved: the file is in use.", level="error")
+        else:
+            self._show_notice(
+                3,
+                symbol="error",
+                colour="icon_red",
+                title="The report wasn't saved",
+                body="Try again with New Report…. If it keeps failing, make the Excel files again first.",
+                details=f"Details: {exc}",
+            )
+            self.set_status("The report wasn't saved.", level="error")
 
     def _on_close(self) -> None:
         if self._building:
