@@ -116,6 +116,7 @@ WINDOWS_RESERVED_NAMES = {
 
 # UI font: Inter (SIL OFL, see fonts/OFL-Inter.txt), bundled in fonts/.
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
+ICON_DIR = Path(__file__).resolve().parent / "icons"
 UI_FAMILY = "Inter"
 SEMIBOLD_FAMILY = "Inter SemiBold"
 
@@ -3382,6 +3383,7 @@ class LibraryRegisterApp(ctk.CTk):
         Spring.enabled = _animations_on(self.settings["animations"])
 
         self.title("Library register")
+        self._set_icon()
         width, height = self._window_size(WINDOW_SIZE)
         self.geometry(f"{width}x{height}")
         self.minsize(*self._window_size(WINDOW_MIN))
@@ -4359,6 +4361,21 @@ class LibraryRegisterApp(ctk.CTk):
     def _on_settings_sheet_closed(self) -> None:
         self.settings_sheet = None
         self.after(400, self._prepare_settings_sheet)
+
+    def _set_icon(self) -> None:
+        """Show the app icon on the window and in the taskbar."""
+        try:
+            if sys.platform == "win32":
+                import ctypes
+
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LibraryRegister")
+                self.iconbitmap(default=str(ICON_DIR / "app_icon.ico"))
+            else:
+                names = ("app_icon.png", "app_icon-64.png", "app_icon-32.png")
+                self._icons = [tk.PhotoImage(master=self, file=str(ICON_DIR / name)) for name in names]
+                self.iconphoto(True, *self._icons)
+        except (tk.TclError, OSError, AttributeError):
+            pass
 
     def _prepare_fades(self, tiles: list[IconTile] | None = None) -> None:
         """Make the page icons' fade pictures while the app is idle, one icon at a time."""
