@@ -21,7 +21,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -849,6 +849,25 @@ def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = Fal
         hover_color=TOKENS["push_hover"],
         text_color=TOKENS["label"],
         text_color_disabled=TOKENS["tertiary"],
+    )
+
+
+def arrow_button(parent, fonts: Fonts, symbol: str, fallback: str, command) -> ctk.CTkButton:
+    """A small square push button with an arrow."""
+    return ctk.CTkButton(
+        parent,
+        text=fonts.symbol(symbol, fallback),
+        font=fonts.icon_small,
+        width=28,
+        height=26,
+        corner_radius=CONTROL_CORNER,
+        border_width=1,
+        border_color=TOKENS["push_border"],
+        fg_color=TOKENS["push"],
+        hover_color=TOKENS["push_hover"],
+        text_color=TOKENS["label"],
+        text_color_disabled=TOKENS["tertiary"],
+        command=command,
     )
 
 
@@ -2250,6 +2269,164 @@ class SettingsSheet:
         self.buttons[1].grid(row=0, column=1)
 
 
+class DaySheet:
+    """A month calendar, shown as a sheet, for picking a day that has visits.
+
+    The form can be made ahead of time; ``open`` shows it. Each form opens once.
+    """
+
+    WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
+
+    def __init__(self, app: LibraryRegisterApp, on_pick: Callable[[date], None], on_closed: Callable[[], None]) -> None:
+        self.app = app
+        self.fonts = app.fonts
+        self.on_pick = on_pick
+        self.on_closed = on_closed
+        self.sheet: Sheet | None = None
+        self.days: set[date] = set()
+        self.chosen: date | None = None
+        self.month = date.today().replace(day=1)
+        self.content = Sheet.make_content(app)
+        self._build_layout(self.content)
+
+    def open(self, days: list[date], chosen: date | None, anchor: tk.Misc | None = None) -> None:
+        self.days = set(days)
+        self.chosen = chosen
+        self.first = min(days).replace(day=1) if days else self.month
+        self.last = max(days).replace(day=1) if days else self.month
+        self.month = (chosen or date.today()).replace(day=1)
+        self._show_month()
+        self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.done, content=self.content)
+        self.sheet.present(focus=self.buttons[1])
+
+    def cancel(self) -> None:
+        if self.sheet is not None and not self.sheet.closing:
+            self._dismiss(then=self.on_closed)
+
+    def done(self) -> None:
+        if self.sheet is None or self.sheet.closing:
+            return
+        chosen = self.chosen
+
+        def pick() -> None:
+            self.on_closed()
+            if chosen is not None:
+                self.on_pick(chosen)
+
+        self._dismiss(then=pick)
+
+    def _dismiss(self, then: Callable[[], None]) -> None:
+        for button in self.buttons:
+            button._on_leave()
+        self.sheet.dismiss(then=then)
+
+    # -- calendar ---------------------------------------------------------
+    def _step_month(self, step: int) -> None:
+        month = self.month.month - 1 + step
+        target = date(self.month.year + month // 12, month % 12 + 1, 1)
+        if self.first <= target <= self.last:
+            self.month = target
+            self._show_month()
+
+    def _choose(self, day: date) -> None:
+        self.chosen = day
+        self._show_month()
+
+    def _show_month(self) -> None:
+        month = self.month
+        self.month_label.configure(text=f"{month:%B %Y}")
+        self.earlier.configure(state="normal" if month > self.first else "disabled")
+        self.later.configure(state="normal" if month < self.last else "disabled")
+        start = month - timedelta(days=month.weekday())
+        today = date.today()
+        for index, cell in enumerate(self.cells):
+            day = start + timedelta(days=index)
+            if day.month != month.month:
+                cell.configure(text="", state="disabled", fg_color="transparent", command=None)
+                continue
+            has_visits = day in self.days
+            chosen = day == self.chosen
+            if chosen:
+                fill, text = TOKENS["accent"], TOKENS["on_accent"]
+            else:
+                fill, text = "transparent", TOKENS["accent" if day == today else "label"]
+            cell.configure(
+                text=str(day.day),
+                state="normal" if has_visits else "disabled",
+                fg_color=fill,
+                hover_color=TOKENS["accent_pressed"] if chosen else TOKENS["segment_hover"],
+                text_color=text,
+                font=self._day_font if has_visits else self.fonts.callout,
+                command=lambda d=day: self._choose(d),
+            )
+        visits = sum(1 for day in self.days if (day.year, day.month) == (month.year, month.month))
+        self.note.configure(text=f"Visits on {visits} day{'' if visits == 1 else 's'} this month.")
+
+    def _build_layout(self, body: ctk.CTkFrame) -> None:
+        f = self.fonts
+        self._day_font = _font(13, "semibold")
+        ctk.CTkLabel(body, text="Choose a day", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
+            row=0, column=0, padx=20, pady=(18, 2), sticky="w"
+        )
+        ctk.CTkLabel(
+            body,
+            text="Shows that day's visits.",
+            font=f.callout,
+            text_color=TOKENS["secondary"],
+            anchor="w",
+        ).grid(row=1, column=0, padx=20, pady=(0, 12), sticky="w")
+
+        box = Box(body, fill=TOKENS["sheet_box"], border=TOKENS["sheet_box_border"])
+        box.grid(row=2, column=0, padx=20, sticky="ew")
+        cell = box.body
+
+        top = ctk.CTkFrame(cell, fg_color="transparent")
+        top.grid(row=0, column=0, padx=8, pady=(8, 4), sticky="ew")
+        top.grid_columnconfigure(0, weight=1)
+        self.month_label = ctk.CTkLabel(top, text="", font=f.headline, text_color=TOKENS["label"], anchor="w")
+        self.month_label.grid(row=0, column=0, padx=(6, 0), sticky="w")
+        self.earlier = arrow_button(top, f, "chevron_left", "<", lambda: self._step_month(-1))
+        self.earlier.grid(row=0, column=1, padx=(0, 6))
+        self.later = arrow_button(top, f, "chevron_right", ">", lambda: self._step_month(1))
+        self.later.grid(row=0, column=2)
+
+        grid = ctk.CTkFrame(cell, fg_color="transparent")
+        grid.grid(row=1, column=0, padx=8, pady=(0, 8), sticky="ew")
+        grid.grid_columnconfigure(tuple(range(7)), weight=1, uniform="day")
+        for column, name in enumerate(self.WEEKDAYS):
+            ctk.CTkLabel(grid, text=name, font=f.footnote, text_color=TOKENS["secondary"], height=22).grid(
+                row=0, column=column, sticky="ew"
+            )
+        self.cells: list[ctk.CTkButton] = []
+        for index in range(42):
+            button = ctk.CTkButton(
+                grid,
+                text="",
+                font=f.callout,
+                width=36,
+                height=30,
+                corner_radius=CONTROL_CORNER,
+                fg_color="transparent",
+                hover_color=TOKENS["segment_hover"],
+                text_color=TOKENS["label"],
+                text_color_disabled=TOKENS["tertiary"],
+            )
+            button.grid(row=1 + index // 7, column=index % 7, padx=2, pady=1)
+            self.cells.append(button)
+
+        self.note = ctk.CTkLabel(body, text="", font=f.footnote, text_color=TOKENS["secondary"], anchor="w")
+        self.note.grid(row=3, column=0, padx=24, pady=(8, 0), sticky="ew")
+
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=4, column=0, padx=20, pady=(14, 18), sticky="e")
+        self.buttons = (
+            push_button(buttons, f, "Cancel", self.cancel, width=90),
+            push_button(buttons, f, "Show Day", self.done, default=True, width=90),
+        )
+        self.buttons[0].grid(row=0, column=0, padx=(0, 10))
+        self.buttons[1].grid(row=0, column=1)
+
+
 # ---------------------------------------------------------------------------
 # Visits
 # ---------------------------------------------------------------------------
@@ -2537,11 +2714,22 @@ class VisitsPage(ctk.CTkFrame):
 
         self.nav = ctk.CTkFrame(bar, fg_color="transparent")
         self.nav.grid(row=0, column=1, padx=12)
-        self.earlier = self._arrow(self.nav, f, "chevron_left", "<", -1)
+        self.earlier = arrow_button(self.nav, f, "chevron_left", "<", lambda: self._move(-1))
         self.earlier.grid(row=0, column=0)
-        self.day_label = ctk.CTkLabel(self.nav, text="", font=f.headline, text_color=TOKENS["label"], width=130)
-        self.day_label.grid(row=0, column=1, padx=6)
-        self.later = self._arrow(self.nav, f, "chevron_right", ">", 1)
+        self.day_button = ctk.CTkButton(
+            self.nav,
+            text="",
+            font=f.headline,
+            width=136,
+            height=26,
+            corner_radius=CONTROL_CORNER,
+            fg_color="transparent",
+            hover_color=TOKENS["segment_hover"],
+            text_color=TOKENS["label"],
+            command=self._choose_day,
+        )
+        self.day_button.grid(row=0, column=1, padx=4)
+        self.later = arrow_button(self.nav, f, "chevron_right", ">", lambda: self._move(1))
         self.later.grid(row=0, column=2)
         self.nav.grid_remove()
 
@@ -2573,23 +2761,6 @@ class VisitsPage(ctk.CTkFrame):
         self.table = VisitsTable(self.table_box.body, self.COLUMNS, f)
         self.table.grid(row=0, column=0, padx=0, pady=(2, 6), sticky="nsew")
 
-    def _arrow(self, parent, f: Fonts, symbol: str, fallback: str, step: int) -> ctk.CTkButton:
-        return ctk.CTkButton(
-            parent,
-            text=f.symbol(symbol, fallback),
-            font=f.icon_small,
-            width=28,
-            height=26,
-            corner_radius=CONTROL_CORNER,
-            border_width=1,
-            border_color=TOKENS["push_border"],
-            fg_color=TOKENS["push"],
-            hover_color=TOKENS["push_hover"],
-            text_color=TOKENS["label"],
-            text_color_disabled=TOKENS["tertiary"],
-            command=lambda: self._move(step),
-        )
-
     def groups(self) -> list[tuple[list[tk.Misc], tuple[str, str]]]:
         """What fades in when the page is shown."""
         return [
@@ -2616,6 +2787,15 @@ class VisitsPage(ctk.CTkFrame):
     def _search_changed(self) -> None:
         if self.search.get() != self._searched:
             self._searched = self.search.get()
+            self.show()
+
+    def _choose_day(self) -> None:
+        """Pick the day to show from a calendar."""
+        self.app.open_day_sheet(list(self.days), self.day, self.day_button, self._show_day)
+
+    def _show_day(self, day: date) -> None:
+        if day in self.days:
+            self.day = day
             self.show()
 
     def _move(self, step: int) -> None:
@@ -2721,7 +2901,7 @@ class VisitsPage(ctk.CTkFrame):
         self.nav.grid()
         days = list(self.days)
         index = days.index(self.day)
-        self.day_label.configure(text=_day_name(self.day))
+        self.day_button.configure(text=_day_name(self.day))
         self.earlier.configure(state="normal" if index > 0 else "disabled")
         self.later.configure(state="normal" if index < len(days) - 1 else "disabled")
 
@@ -2796,6 +2976,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._next_report_sheet: ReportSheet | None = None
         self.settings_sheet: SettingsSheet | None = None
         self._next_settings_sheet: SettingsSheet | None = None
+        self.day_sheet: DaySheet | None = None
+        self._next_day_sheet: DaySheet | None = None
         self.report_picture: tuple | None = None
         self.status_level = ""
 
@@ -2831,6 +3013,7 @@ class LibraryRegisterApp(ctk.CTk):
             shown_for = time.perf_counter() - self._launch.started
             self.after(max(1, round((LaunchScreen.LEAST - shown_for) * 1000)), self._end_launch)
         self.after(800, self._prepare_report_sheet)
+        self.after(1600, self._prepare_day_sheet)
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -3712,7 +3895,7 @@ class LibraryRegisterApp(ctk.CTk):
         tk.Place.place_forget(sheet.content)
 
     def open_settings(self) -> None:
-        if self.settings_sheet is not None or self.report_sheet is not None or self._launch is not None:
+        if self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
             return
         self._finish_page_change()
         self.settings_item.rest()
@@ -3733,6 +3916,35 @@ class LibraryRegisterApp(ctk.CTk):
             self.after(250, self._prepare_settings_sheet)
             return
         sheet = self._next_settings_sheet = SettingsSheet(self, self.apply_settings, self._on_settings_sheet_closed)
+        width = round(Sheet.WIDTH * ctk.ScalingTracker.get_widget_scaling(self))
+        tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
+        self.update_idletasks()
+        tk.Place.place_forget(sheet.content)
+
+    def open_day_sheet(
+        self, days: list[date], chosen: date | None, anchor: tk.Misc, on_pick: Callable[[date], None]
+    ) -> None:
+        if self.day_sheet or self.settings_sheet or self.report_sheet or self._launch is not None:
+            return
+        self._finish_page_change()
+        sheet = self._next_day_sheet or DaySheet(self, lambda day: None, self._on_day_sheet_closed)
+        self._next_day_sheet = None
+        sheet.on_pick = on_pick
+        self.day_sheet = sheet
+        sheet.open(days, chosen, anchor=anchor)
+
+    def _on_day_sheet_closed(self) -> None:
+        self.day_sheet = None
+        self.after(400, self._prepare_day_sheet)
+
+    def _prepare_day_sheet(self) -> None:
+        """Make the next calendar ahead of time."""
+        if self._next_day_sheet is not None or self.day_sheet is not None:
+            return
+        if Spring.animating():
+            self.after(250, self._prepare_day_sheet)
+            return
+        sheet = self._next_day_sheet = DaySheet(self, lambda day: None, self._on_day_sheet_closed)
         width = round(Sheet.WIDTH * ctk.ScalingTracker.get_widget_scaling(self))
         tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
         self.update_idletasks()
