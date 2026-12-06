@@ -2269,13 +2269,141 @@ class SettingsSheet:
         self.buttons[1].grid(row=0, column=1)
 
 
+class DayGrid(tk.Canvas):
+    """A month of days, Monday first. Days with visits can be clicked."""
+
+    WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
+    HEAD = 22  # weekday row, logical px
+    ROW = 32
+    PILL = (36, 30)
+
+    def __init__(self, parent, on_choose: Callable[[date], None]) -> None:
+        super().__init__(parent, highlightthickness=0, bd=0)
+        self.on_choose = on_choose
+        self.month = date.today().replace(day=1)
+        self.days: set[date] = set()
+        self.chosen: date | None = None
+        self.hovered: date | None = None
+        self._pills: dict[str, object] = {}
+        family = _ui_family()
+        self._plain = tkinter.font.Font(family=family)
+        if family == UI_FAMILY and SEMIBOLD_FAMILY in _families():
+            self._strong = tkinter.font.Font(family=SEMIBOLD_FAMILY)
+        else:
+            self._strong = tkinter.font.Font(family=family, weight="bold")
+        self._small = tkinter.font.Font(family=family)
+        self.bind("<Configure>", lambda _e: self._draw(), add="+")
+        self.bind("<Motion>", self._motion, add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(None), add="+")
+        self.bind("<ButtonRelease-1>", self._click, add="+")
+        self.restyle()
+        ctk.AppearanceModeTracker.add(self.restyle, self)
+        self._rescale = lambda *_scales: self.restyle()
+        ctk.ScalingTracker.add_widget(self._rescale, self)
+        self.bind("<Destroy>", self._forget, add="+")
+
+    def _forget(self, event) -> None:
+        if event.widget is self:
+            ctk.AppearanceModeTracker.remove(self.restyle)
+            ctk.ScalingTracker.remove_widget(self._rescale, self)
+
+    def restyle(self, _mode=None) -> None:
+        """Colours and sizes, which follow the appearance and the display size."""
+        self.scale = ctk.ScalingTracker.get_widget_scaling(self)
+        self._plain.configure(size=-round(12 * self.scale))
+        self._strong.configure(size=-round(13 * self.scale))
+        self._small.configure(size=-round(11 * self.scale))
+        self.configure(bg=_pick(TOKENS["sheet_box"]), height=round((self.HEAD + 6 * self.ROW) * self.scale))
+        self._pills.clear()
+        self._draw()
+
+    def show(self, month: date, days: set[date], chosen: date | None) -> None:
+        self.month, self.days, self.chosen = month, days, chosen
+        self._draw()
+
+    # -- drawing ----------------------------------------------------------
+    def _centre(self, index: int) -> tuple[float, float]:
+        column_w = self.winfo_width() / 7
+        return column_w * (index % 7 + 0.5), (self.HEAD + self.ROW * (index // 7 + 0.5)) * self.scale
+
+    def _day_at(self, x: int, y: int) -> date | None:
+        width = self.winfo_width()
+        top = y - self.HEAD * self.scale
+        if width < 2 or top < 0 or not 0 <= x < width:
+            return None
+        row, column = int(top // (self.ROW * self.scale)), int(x // (width / 7))
+        if row > 5:
+            return None
+        start = self.month - timedelta(days=self.month.weekday())
+        day = start + timedelta(days=row * 7 + column)
+        return day if day.month == self.month.month and day in self.days else None
+
+    def _pill(self, tone: str):
+        """A rounded day highlight in ``tone``."""
+        picture = self._pills.get(tone)
+        if picture is None and Image is not None:
+            w, h = (round(v * self.scale) for v in self.PILL)
+            shape = _rounded(w, h, CONTROL_CORNER * self.scale, _pick(TOKENS[tone]), None, 0)
+            picture = self._pills[tone] = ImageTk.PhotoImage(shape, master=self)
+        return picture
+
+    def _draw(self) -> None:
+        self.delete("all")
+        if self.winfo_width() < 2:
+            return
+        secondary, tertiary = _pick(TOKENS["secondary"]), _pick(TOKENS["tertiary"])
+        for column, name in enumerate(self.WEEKDAYS):
+            x, _y = self._centre(column)
+            self.create_text(x, self.HEAD * self.scale / 2, text=name, fill=secondary, font=self._small)
+        start = self.month - timedelta(days=self.month.weekday())
+        today = date.today()
+        for index in range(42):
+            day = start + timedelta(days=index)
+            if day.month != self.month.month:
+                continue
+            x, y = self._centre(index)
+            if day == self.chosen:
+                self._highlight(x, y, "accent_pressed" if day == self.hovered else "accent", "pill")
+                colour = _pick(TOKENS["on_accent"])
+            elif day == self.hovered:
+                self._highlight(x, y, "segment_hover", "pill")
+                colour = _pick(TOKENS["label"])
+            elif day in self.days:
+                colour = _pick(TOKENS["accent" if day == today else "label"])
+            else:
+                colour = tertiary
+            font = self._strong if day in self.days else self._plain
+            self.create_text(x, y, text=str(day.day), fill=colour, font=font)
+
+    def _highlight(self, x: float, y: float, tone: str, tag: str) -> None:
+        picture = self._pill(tone)
+        if picture is not None:
+            self.create_image(round(x), round(y), image=picture, tags=tag)
+            return
+        w, h = (round(v * self.scale) for v in self.PILL)
+        _round_rect(self, round(x - w / 2), round(y - h / 2), w, h, CONTROL_CORNER * self.scale, _pick(TOKENS[tone]), None)
+
+    # -- input ------------------------------------------------------------
+    def _motion(self, event) -> None:
+        self._set_hover(self._day_at(event.x, event.y))
+
+    def _set_hover(self, day: date | None) -> None:
+        if day != self.hovered:
+            self.hovered = day
+            self.configure(cursor="hand2" if day is not None and sys.platform != "darwin" else "")
+            self._draw()
+
+    def _click(self, event) -> None:
+        day = self._day_at(event.x, event.y)
+        if day is not None:
+            self.on_choose(day)
+
+
 class DaySheet:
     """A month calendar, shown as a sheet, for picking a day that has visits.
 
     The form can be made ahead of time; ``open`` shows it. Each form opens once.
     """
-
-    WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
 
     def __init__(self, app: LibraryRegisterApp, on_pick: Callable[[date], None], on_closed: Callable[[], None]) -> None:
         self.app = app
@@ -2306,14 +2434,9 @@ class DaySheet:
     def done(self) -> None:
         if self.sheet is None or self.sheet.closing:
             return
-        chosen = self.chosen
-
-        def pick() -> None:
-            self.on_closed()
-            if chosen is not None:
-                self.on_pick(chosen)
-
-        self._dismiss(then=pick)
+        self._dismiss(then=self.on_closed)
+        if self.chosen is not None:
+            self.on_pick(self.chosen)
 
     def _dismiss(self, then: Callable[[], None]) -> None:
         for button in self.buttons:
@@ -2337,34 +2460,12 @@ class DaySheet:
         self.month_label.configure(text=f"{month:%B %Y}")
         self.earlier.configure(state="normal" if month > self.first else "disabled")
         self.later.configure(state="normal" if month < self.last else "disabled")
-        start = month - timedelta(days=month.weekday())
-        today = date.today()
-        for index, cell in enumerate(self.cells):
-            day = start + timedelta(days=index)
-            if day.month != month.month:
-                cell.configure(text="", state="disabled", fg_color="transparent", command=None)
-                continue
-            has_visits = day in self.days
-            chosen = day == self.chosen
-            if chosen:
-                fill, text = TOKENS["accent"], TOKENS["on_accent"]
-            else:
-                fill, text = "transparent", TOKENS["accent" if day == today else "label"]
-            cell.configure(
-                text=str(day.day),
-                state="normal" if has_visits else "disabled",
-                fg_color=fill,
-                hover_color=TOKENS["accent_pressed"] if chosen else TOKENS["segment_hover"],
-                text_color=text,
-                font=self._day_font if has_visits else self.fonts.callout,
-                command=lambda d=day: self._choose(d),
-            )
+        self.grid.show(month, self.days, self.chosen)
         visits = sum(1 for day in self.days if (day.year, day.month) == (month.year, month.month))
         self.note.configure(text=f"Visits on {visits} day{'' if visits == 1 else 's'} this month.")
 
     def _build_layout(self, body: ctk.CTkFrame) -> None:
         f = self.fonts
-        self._day_font = _font(13, "semibold")
         ctk.CTkLabel(body, text="Choose a day", font=f.headline, text_color=TOKENS["label"], anchor="w").grid(
             row=0, column=0, padx=20, pady=(18, 2), sticky="w"
         )
@@ -2390,29 +2491,8 @@ class DaySheet:
         self.later = arrow_button(top, f, "chevron_right", ">", lambda: self._step_month(1))
         self.later.grid(row=0, column=2)
 
-        grid = ctk.CTkFrame(cell, fg_color="transparent")
-        grid.grid(row=1, column=0, padx=8, pady=(0, 8), sticky="ew")
-        grid.grid_columnconfigure(tuple(range(7)), weight=1, uniform="day")
-        for column, name in enumerate(self.WEEKDAYS):
-            ctk.CTkLabel(grid, text=name, font=f.footnote, text_color=TOKENS["secondary"], height=22).grid(
-                row=0, column=column, sticky="ew"
-            )
-        self.cells: list[ctk.CTkButton] = []
-        for index in range(42):
-            button = ctk.CTkButton(
-                grid,
-                text="",
-                font=f.callout,
-                width=36,
-                height=30,
-                corner_radius=CONTROL_CORNER,
-                fg_color="transparent",
-                hover_color=TOKENS["segment_hover"],
-                text_color=TOKENS["label"],
-                text_color_disabled=TOKENS["tertiary"],
-            )
-            button.grid(row=1 + index // 7, column=index % 7, padx=2, pady=1)
-            self.cells.append(button)
+        self.grid = DayGrid(cell, self._choose)
+        self.grid.grid(row=1, column=0, padx=10, pady=(0, 8), sticky="ew")
 
         self.note = ctk.CTkLabel(body, text="", font=f.footnote, text_color=TOKENS["secondary"], anchor="w")
         self.note.grid(row=3, column=0, padx=24, pady=(8, 0), sticky="ew")
