@@ -370,7 +370,7 @@ class Spring:
     """
 
     enabled = True
-    FRAME = 1 / 60
+    FRAME = 1 / 120
     STEP = 1 / 240
 
     _active: list[Spring] = []
@@ -730,6 +730,18 @@ class IconTile(ctk.CTkLabel):
         if level >= 1:
             self.configure(image=self._tile_image(self._tile_colour))
             return
+        self.configure(image=self._fade_image(level))
+
+    def prepare_fades(self, steps: int) -> None:
+        """Make the pictures ``set_fade`` shows ahead of time."""
+        if Image is None:
+            return
+        for step in range(1, steps):
+            self._fade_image(step / steps).create_scaled_photo_image(
+                self._get_widget_scaling(), self._get_appearance_mode()
+            )
+
+    def _fade_image(self, level: float) -> ctk.CTkImage:
         key = (self._tile_colour, level)
         image = self._faded.get(key)
         if image is None:
@@ -739,7 +751,7 @@ class IconTile(ctk.CTkLabel):
                 picture.putalpha(picture.getchannel("A").point(lambda a: round(a * level)))
                 pictures.append(picture)
             image = self._faded[key] = self._tile_ctk_image(pictures)
-        self.configure(image=image)
+        return image
 
     def set_look(self, colour_from: str, colour_to: str, mix: float, scale: float = 1.0) -> None:
         """Show the tile ``mix`` of the way from one colour to another, at ``scale`` of its size."""
@@ -1077,13 +1089,16 @@ class SidebarItem(ctk.CTkFrame):
         if (fill, title, check) == self._painted:
             return
         self._painted = (fill, title, check)
+        width = 2 if self.ring else 0
+        if width != self._border_width:
+            self.configure(border_width=width)
         if self.ring:
             ring = _mix_pair(TOKENS["accent"], ("#FFFFFF", "#FFFFFF"), 0.7) if amount > 0.5 else TOKENS["focus"]
-            self.configure(fg_color=fill, border_width=2, border_color=ring)
+            _recolour(self, fg_color=fill, border_color=ring)
         else:
-            self.configure(fg_color=fill, border_width=0)
-        self.title.configure(text_color=title)
-        self.check.configure(text_color=check)
+            _recolour(self, fg_color=fill)
+        _recolour(self.title, text_color=title)
+        _recolour(self.check, text_color=check)
 
     def _place(self, _value: float = 0.0) -> None:
         """Position the icon and the check mark."""
@@ -1141,6 +1156,98 @@ class SidebarItem(ctk.CTkFrame):
 
 def _colour_pair(value) -> tuple[str, str]:
     return (value, value) if isinstance(value, str) else (value[0], value[1])
+
+
+_COLOUR_OPTIONS = {"fg_color", "border_color", "text_color", "bg_color"}
+
+
+def _recolour(widget: tk.Misc, **colours) -> None:
+    """Change the colours of a label, button or frame and nothing else."""
+    if isinstance(widget, ctk.CTkSegmentedButton):
+        _recolour_choice(widget, **colours)
+        return
+    if (
+        not isinstance(widget, (ctk.CTkLabel, ctk.CTkButton, ctk.CTkFrame))
+        or not colours.keys() <= _COLOUR_OPTIONS
+        or "transparent" in colours.values()
+    ):
+        widget.configure(**colours)
+        return
+    for name, value in colours.items():
+        setattr(widget, "_" + name, widget._check_color_type(value))
+    mode = widget._apply_appearance_mode
+    fill = widget._bg_color if widget._fg_color == "transparent" else widget._fg_color
+    canvas = widget._canvas
+    if "bg_color" in colours:
+        canvas.configure(bg=mode(widget._bg_color))
+    if "fg_color" in colours or ("bg_color" in colours and widget._fg_color == "transparent"):
+        canvas.itemconfig("inner_parts", fill=mode(fill), outline=mode(fill))
+        if isinstance(widget, ctk.CTkFrame):
+            for child in widget.winfo_children():
+                if isinstance(child, ctk.CTkBaseClass):
+                    _recolour(child, bg_color=fill)
+    if "border_color" in colours:
+        canvas.itemconfig("border_parts", fill=mode(widget._border_color), outline=mode(widget._border_color))
+    if isinstance(widget, ctk.CTkFrame):
+        return
+    label = widget._label if isinstance(widget, ctk.CTkLabel) else widget._text_label
+    if label is not None:
+        text = widget._text_color
+        if isinstance(widget, ctk.CTkButton) and widget._state == tk.DISABLED:
+            text = widget._text_color_disabled
+        label.configure(fg=mode(text), bg=mode(fill))
+    image = getattr(widget, "_image_label", None)
+    if image is not None:
+        image.configure(bg=mode(fill))
+
+
+_CHOICE_COLOURS = {"fg_color", "selected_color", "unselected_color", "text_color", "bg_color"}
+_CORNERS = ("background_corner_top_left", "background_corner_top_right",
+            "background_corner_bottom_right", "background_corner_bottom_left")
+
+
+def _recolour_choice(choice: ctk.CTkSegmentedButton, **colours) -> None:
+    """Change the colours of a segmented choice and nothing else."""
+    if (
+        choice._background_corner_colors is not None
+        or not colours.keys() <= _CHOICE_COLOURS
+        or "transparent" in colours.values()
+    ):
+        choice.configure(**colours)
+        return
+    for name, value in colours.items():
+        setattr(choice, "_bg_color" if name == "bg_color" else "_sb_" + name, choice._check_color_type(value))
+    mode = choice._apply_appearance_mode
+    if "bg_color" in colours:
+        back = mode(choice._bg_color)
+        choice._canvas.configure(bg=back)
+        choice._canvas.itemconfig("inner_parts", fill=back, outline=back)
+    edge, frame = choice._bg_color, choice._sb_fg_color
+    vertical = choice._orientation == "vertical"
+    last = len(choice._value_list) - 1
+    for index, value in enumerate(choice._value_list):
+        part = choice._buttons_dict[value]
+        options = {}
+        if colours.keys() & {"selected_color", "unselected_color"}:
+            options["fg_color"] = choice._sb_selected_color if value == choice._current_value else choice._sb_unselected_color
+        if "fg_color" in colours:
+            options["border_color"] = frame
+        if "text_color" in colours:
+            options["text_color"] = choice._sb_text_color
+        if options:
+            _recolour(part, **options)
+        if colours.keys() & {"fg_color", "bg_color"}:
+            if last == 0:
+                corners = (edge, edge, edge, edge)
+            elif index == 0:
+                corners = (edge, edge, frame, frame) if vertical else (edge, frame, frame, edge)
+            elif index == last:
+                corners = (frame, frame, edge, edge) if vertical else (frame, edge, edge, frame)
+            else:
+                corners = (frame, frame, frame, frame)
+            part._background_corner_colors = corners
+            for tag, colour in zip(_CORNERS, corners):
+                part._canvas.itemconfig(tag, fill=mode(colour))
 
 
 class FadeIn:
@@ -1209,7 +1316,7 @@ class FadeIn:
                     if isinstance(widget, IconTile):
                         widget.set_fade(level, background)
                     else:
-                        widget.configure(**{
+                        _recolour(widget, **{
                             name: value if level >= 1 else _mix_pair(background, value, level)
                             for name, value in options.items()
                         })
@@ -3336,6 +3443,7 @@ class LibraryRegisterApp(ctk.CTk):
         self._launch_pump()
         self._prepare_settings_sheet(early=True)
         self._building = False
+        self.after(1000, self._prepare_fades)
         if self._close_requested:
             self.after_idle(self._on_close)
         else:
@@ -4251,6 +4359,26 @@ class LibraryRegisterApp(ctk.CTk):
     def _on_settings_sheet_closed(self) -> None:
         self.settings_sheet = None
         self.after(400, self._prepare_settings_sheet)
+
+    def _prepare_fades(self, tiles: list[IconTile] | None = None) -> None:
+        """Make the page icons' fade pictures while the app is idle, one icon at a time."""
+        if tiles is None:
+            tiles, pending = [], [self]
+            while pending:
+                widget = pending.pop()
+                if isinstance(widget, IconTile):
+                    tiles.append(widget)
+                pending.extend(widget.winfo_children())
+        if not tiles:
+            return
+        if Spring.animating():
+            self.after(250, lambda: self._prepare_fades(tiles))
+            return
+        try:
+            tiles.pop().prepare_fades(FadeIn.COARSE)
+        except tk.TclError:
+            pass
+        self.after(20, lambda: self._prepare_fades(tiles))
 
     def _prepare_settings_sheet(self, early: bool = False) -> None:
         """Make the next settings form ahead of time."""
