@@ -328,12 +328,10 @@ def load_settings() -> dict[str, str]:
     except (OSError, ValueError):
         return settings
     if isinstance(saved, dict):
-        if saved.get("zoom") in ZOOMS:
-            settings["zoom"] = saved["zoom"]
-        if saved.get("appearance") in APPEARANCES:
-            settings["appearance"] = saved["appearance"]
-        if saved.get("animations") in ANIMATIONS:
-            settings["animations"] = saved["animations"]
+        for key, choices in (("zoom", ZOOMS), ("appearance", APPEARANCES), ("animations", ANIMATIONS)):
+            value = saved.get(key)
+            if isinstance(value, str) and value in choices:
+                settings[key] = value
     return settings
 
 
@@ -820,10 +818,118 @@ class IconTile(ctk.CTkLabel):
         return picture
 
 
+class FocusRing:
+    """Marks the control that has keyboard focus, once the keyboard is in use."""
+
+    keyboard = False
+
+    @classmethod
+    def install(cls, app: tk.Misc) -> None:
+        for sequence in ("<<NextWindow>>", "<<PrevWindow>>"):
+            app.bind_all(sequence, lambda _e: cls.use_keyboard(app), add="+")
+        for sequence in ("<ButtonPress>", "<ButtonPress-1>"):
+            app.bind_all(sequence, lambda _e: cls._use_pointer(app), add="+")
+
+    @classmethod
+    def add(cls, widget: tk.Misc, show: Callable[[bool], None], can_focus: Callable[[], bool] = lambda: True) -> None:
+        """Let ``widget`` take focus; ``show`` marks it as focused or not."""
+        widget._show_ring = show
+        tk.Misc.configure(widget, takefocus=lambda _name: 1 if cls.in_view(widget) and can_focus() else 0)
+        tk.Misc.bind(widget, "<FocusIn>", lambda _e: show(cls.keyboard), add="+")
+        tk.Misc.bind(widget, "<FocusOut>", lambda _e: show(False), add="+")
+
+    @staticmethod
+    def in_view(widget: tk.Misc) -> bool:
+        """True when ``widget`` is inside its window, not on a page out of sight."""
+        top = widget.winfo_toplevel()
+        x = widget.winfo_rootx() - top.winfo_rootx()
+        return -widget.winfo_width() < x < top.winfo_width()
+
+    @classmethod
+    def use_keyboard(cls, app: tk.Misc) -> None:
+        cls.keyboard = True
+        cls._update(app, True)
+
+    @classmethod
+    def _use_pointer(cls, app: tk.Misc) -> None:
+        if cls.keyboard:
+            cls.keyboard = False
+            cls._update(app, False)
+
+    @staticmethod
+    def _update(app: tk.Misc, on: bool) -> None:
+        try:
+            widget = app.focus_get()
+        except (KeyError, tk.TclError):
+            return
+        show = getattr(widget, "_show_ring", None)
+        if show is not None:
+            show(on)
+
+
+def _keyboard_button(button: ctk.CTkButton, default: bool = False) -> ctk.CTkButton:
+    """Tab reaches ``button``; Space or Return presses it."""
+    if default:
+        ring = _mix_pair(TOKENS["accent"], ("#FFFFFF", "#FFFFFF"), 0.7)
+        rest = {"border_width": 0}
+    else:
+        ring = TOKENS["focus"]
+        rest = {"border_width": 1, "border_color": TOKENS["push_border"]}
+
+    def show(on: bool) -> None:
+        button.configure(**({"border_width": 2, "border_color": ring} if on else rest))
+
+    def press(_event) -> str:
+        FocusRing.use_keyboard(button)
+        if button.cget("state") != "disabled":
+            button.invoke()
+        return "break"
+
+    FocusRing.add(button, show, can_focus=lambda: button.cget("state") != "disabled")
+    button.focus_set = button.focus = lambda: tk.Misc.focus_set(button)
+    for sequence in ("<space>", "<Return>", "<KP_Enter>"):
+        tk.Misc.bind(button, sequence, press)
+    return button
+
+
+def keyboard_choice(choice: ctk.CTkSegmentedButton) -> ctk.CTkSegmentedButton:
+    """Tab reaches ``choice``; the arrow keys change it. Focused, the chosen part shows in blue."""
+    focused = [False]
+
+    def paint() -> None:
+        on = focused[0]
+        choice.configure(selected_color=TOKENS["accent"] if on else TOKENS["segment_selected"],
+                         selected_hover_color=TOKENS["accent"] if on else TOKENS["segment_selected"])
+        for value, part in choice._buttons_dict.items():
+            part.configure(text_color=TOKENS["on_accent"] if on and value == choice.get() else TOKENS["label"])
+
+    def show(on: bool) -> None:
+        if on != focused[0]:
+            focused[0] = on
+            paint()
+
+    def step(amount: int | None, _event=None) -> str:
+        FocusRing.use_keyboard(choice)
+        values = list(choice._value_list)
+        index = values.index(choice.get()) if choice.get() in values else 0
+        index = (0 if amount == -99 else len(values) - 1) if amount in (-99, 99) else index + amount
+        if 0 <= index < len(values) and values[index] != choice.get():
+            choice.set(values[index])
+            if choice.cget("command") is not None:
+                choice.cget("command")(values[index])
+        paint()
+        return "break"
+
+    FocusRing.add(choice, show)
+    for sequence, amount in (("<Left>", -1), ("<Right>", 1), ("<Home>", -99), ("<End>", 99)):
+        tk.Misc.bind(choice, sequence, lambda e, a=amount: step(a, e))
+    return choice
+
+
 def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = False, width: int = 0) -> ctk.CTkButton:
     """A push button: grey bordered, or blue when it is the default."""
     if default:
-        return ctk.CTkButton(
+        return _keyboard_button(ctk.CTkButton(
             parent,
             text=text,
             command=command,
@@ -835,8 +941,8 @@ def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = Fal
             hover_color=TOKENS["accent_pressed"],
             text_color=TOKENS["on_accent"],
             text_color_disabled=TOKENS["on_accent"],
-        )
-    return ctk.CTkButton(
+        ), default=True)
+    return _keyboard_button(ctk.CTkButton(
         parent,
         text=text,
         command=command,
@@ -850,12 +956,12 @@ def push_button(parent, fonts: Fonts, text: str, command, *, default: bool = Fal
         hover_color=TOKENS["push_hover"],
         text_color=TOKENS["label"],
         text_color_disabled=TOKENS["tertiary"],
-    )
+    ))
 
 
 def arrow_button(parent, fonts: Fonts, symbol: str, fallback: str, command) -> ctk.CTkButton:
     """A small square push button with an arrow."""
-    return ctk.CTkButton(
+    return _keyboard_button(ctk.CTkButton(
         parent,
         text=fonts.symbol(symbol, fallback),
         font=fonts.icon_small,
@@ -869,7 +975,7 @@ def arrow_button(parent, fonts: Fonts, symbol: str, fallback: str, command) -> c
         text_color=TOKENS["label"],
         text_color_disabled=TOKENS["tertiary"],
         command=command,
-    )
+    ))
 
 
 class SidebarItem(ctk.CTkFrame):
@@ -916,8 +1022,23 @@ class SidebarItem(ctk.CTkFrame):
             widget.bind("<Leave>", self._leave, add="+")
             widget.bind("<ButtonPress-1>", self._down, add="+")
             widget.bind("<ButtonRelease-1>", self._click, add="+")
+        self.ring = False
+        FocusRing.add(self, self._show_ring)
+        for sequence in ("<space>", "<Return>", "<KP_Enter>"):
+            tk.Misc.bind(self, sequence, self._key)
 
     # -- input ----------------------------------------------------------
+    def _key(self, _event=None) -> str:
+        FocusRing.use_keyboard(self)
+        self._click()
+        return "break"
+
+    def _show_ring(self, on: bool) -> None:
+        if on != self.ring:
+            self.ring = on
+            self._painted = None
+            self._paint()
+
     def _enter(self, _event=None) -> None:
         if self.enabled:
             self._hover.animate_to(1.0)
@@ -956,7 +1077,11 @@ class SidebarItem(ctk.CTkFrame):
         if (fill, title, check) == self._painted:
             return
         self._painted = (fill, title, check)
-        self.configure(fg_color=fill)
+        if self.ring:
+            ring = _mix_pair(TOKENS["accent"], ("#FFFFFF", "#FFFFFF"), 0.7) if amount > 0.5 else TOKENS["focus"]
+            self.configure(fg_color=fill, border_width=2, border_color=ring)
+        else:
+            self.configure(fg_color=fill, border_width=0)
         self.title.configure(text_color=title)
         self.check.configure(text_color=check)
 
@@ -1878,6 +2003,7 @@ class Sheet:
                 break
             if str(widget).startswith(inside + "."):
                 widget.focus_set()
+                FocusRing.use_keyboard(self.app)
                 break
         return "break"
 
@@ -1977,6 +2103,7 @@ class ReportSheet:
     """
 
     NOTE = "Dates as YYYY-MM-DD; both days are included. Saved as .xlsx in the reports folder."
+    MAX_DAYS = 3653  # ten years
 
     def __init__(
         self,
@@ -2143,6 +2270,11 @@ class ReportSheet:
             self._show_error("Enter the To date as YYYY-MM-DD, for example 2026-12-31.", self.end_entry)
             return
 
+        for day, entry, which in ((start_date, self.start_entry, "From"), (end_date, self.end_entry, "To")):
+            if not 2000 <= day.year <= 2099:
+                self._show_error(f"Check the {which} year. Use a year from 2000 to 2099.", entry)
+                return
+
         if start_date > end_date:
             self._show_error(
                 "The From date is after the To date. Swap them or pick a later To date.",
@@ -2151,8 +2283,16 @@ class ReportSheet:
             )
             return
 
+        if (end_date - start_date).days > self.MAX_DAYS:
+            self._show_error("Choose dates no more than 10 years apart.", self.start_entry, self.end_entry)
+            return
+
         if not raw_name:
             self._show_error("Enter a file name for the report.", self.name_entry)
+            return
+
+        if any(ord(ch) < 32 for ch in raw_name):
+            self._show_error("Remove tabs and line breaks from the file name.", self.name_entry)
             return
 
         if any(ch in raw_name for ch in '<>:/\\|?*"'):
@@ -2163,15 +2303,27 @@ class ReportSheet:
             self._show_error("Remove the space or full stop at the end of the file name.", self.name_entry)
             return
 
-        if raw_name.split(".", 1)[0].upper() in WINDOWS_RESERVED_NAMES:
+        if raw_name.split(".", 1)[0].rstrip(" ").upper() in WINDOWS_RESERVED_NAMES:
             self._show_error("Windows reserves that name. Choose a different file name.", self.name_entry)
             return
 
         if not raw_name.lower().endswith(".xlsx"):
             raw_name += ".xlsx"
 
+        if not raw_name[:-5].strip(" ."):
+            self._show_error("Enter a file name before .xlsx.", self.name_entry)
+            return
+
         output_path = RECORD_DIR / raw_name
-        if output_path.exists():
+        if len(str(output_path)) > 250:
+            self._show_error("Use a shorter file name.", self.name_entry)
+            return
+        try:
+            taken = output_path.exists()
+        except (OSError, ValueError):
+            self._show_error("That file name can't be used. Choose a different one.", self.name_entry)
+            return
+        if taken:
             self._show_error("A report with that name already exists. Choose a different file name.", self.name_entry)
             return
 
@@ -2207,7 +2359,7 @@ class SettingsSheet:
         self.appearance.set(settings["appearance"])
         self.animations.set(settings["animations"])
         self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.done, content=self.content)
-        self.sheet.present(focus=self.buttons[1])
+        self.sheet.present(focus=self.zoom)
 
     def cancel(self) -> None:
         if self.sheet is not None and not self.sheet.closing:
@@ -2250,6 +2402,7 @@ class SettingsSheet:
         )
         choice.grid_columnconfigure(tuple(range(len(values))), weight=1, uniform="segment")  # equal segments
         choice.grid(row=row, column=1, padx=(0, 12), pady=8, sticky="e")
+        keyboard_choice(choice)
         if separator:
             Hairline(cell, TOKENS["sheet_box_border"]).grid(row=row + 1, column=0, columnspan=2, padx=12, sticky="ew")
         return choice
@@ -2319,6 +2472,10 @@ class DayGrid(tk.Canvas):
         self.bind("<Motion>", self._motion, add="+")
         self.bind("<Leave>", lambda _e: self._set_hover(None), add="+")
         self.bind("<ButtonRelease-1>", self._click, add="+")
+        self.ring = False
+        FocusRing.add(self, self._show_ring)
+        for sequence, step in (("<Left>", -1), ("<Right>", 1), ("<Up>", -7), ("<Down>", 7)):
+            self.bind(sequence, lambda _e, s=step: self._key(s), add="+")
         self.restyle()
         ctk.AppearanceModeTracker.add(self.restyle, self)
         self._rescale = lambda *_scales: self.restyle()
@@ -2362,13 +2519,21 @@ class DayGrid(tk.Canvas):
         return day if day.month == self.month.month and day in self.days else None
 
     def _pill(self, tone: str):
-        """A rounded day highlight in ``tone``."""
+        """A rounded day highlight in ``tone``; "ring" is the keyboard focus mark around one."""
         picture = self._pills.get(tone)
         if picture is None and Image is not None:
-            w, h = (round(v * self.scale) for v in self.PILL)
-            shape = _rounded(w, h, CONTROL_CORNER * self.scale, _pick(TOKENS[tone]), None, 0)
+            grow = self._ring_gap() if tone == "ring" else 0
+            w, h = (round(v * self.scale) + 2 * grow for v in self.PILL)
+            if tone == "ring":
+                shape = _rounded(w, h, CONTROL_CORNER * self.scale + grow, _pick(TOKENS["sheet_box"]),
+                                 _pick(TOKENS["focus"]), max(1, round(2 * self.scale)))
+            else:
+                shape = _rounded(w, h, CONTROL_CORNER * self.scale, _pick(TOKENS[tone]), None, 0)
             picture = self._pills[tone] = ImageTk.PhotoImage(shape, master=self)
         return picture
+
+    def _ring_gap(self) -> int:
+        return round(4 * self.scale)
 
     def _draw(self) -> None:
         self.delete("all")
@@ -2386,6 +2551,8 @@ class DayGrid(tk.Canvas):
                 continue
             x, y = self._centre(index)
             if day == self.chosen:
+                if self.ring:
+                    self._highlight(x, y, "ring", "ring")
                 self._highlight(x, y, "accent_pressed" if day == self.hovered else "accent", "pill")
                 colour = _pick(TOKENS["on_accent"])
             elif day == self.hovered:
@@ -2404,6 +2571,11 @@ class DayGrid(tk.Canvas):
             self.create_image(round(x), round(y), image=picture, tags=tag)
             return
         w, h = (round(v * self.scale) for v in self.PILL)
+        if tone == "ring":
+            gap = self._ring_gap()
+            _round_rect(self, round(x - w / 2) - gap, round(y - h / 2) - gap, w + 2 * gap, h + 2 * gap,
+                        CONTROL_CORNER * self.scale + gap, _pick(TOKENS["sheet_box"]), _pick(TOKENS["focus"]))
+            return
         _round_rect(self, round(x - w / 2), round(y - h / 2), w, h, CONTROL_CORNER * self.scale, _pick(TOKENS[tone]), None)
 
     # -- input ------------------------------------------------------------
@@ -2420,6 +2592,29 @@ class DayGrid(tk.Canvas):
         day = self._day_at(event.x, event.y)
         if day is not None:
             self.on_choose(day)
+
+    def _show_ring(self, on: bool) -> None:
+        if on != self.ring:
+            self.ring = on
+            self._draw()
+
+    def _key(self, step: int) -> str:
+        """Arrow keys: the day with visits before or after, or about a week away."""
+        FocusRing.use_keyboard(self)
+        days = sorted(self.days)
+        if not days:
+            return "break"
+        here = self.chosen or self.month
+        target = here + timedelta(days=step)
+        if step < 0:
+            earlier = [day for day in days if day <= target]
+            day = earlier[-1] if earlier else None
+        else:
+            later = [day for day in days if day >= target]
+            day = later[0] if later else None
+        if day is not None and day != self.chosen:
+            self.on_choose(day)
+        return "break"
 
 
 class DaySheet:
@@ -2448,7 +2643,7 @@ class DaySheet:
         self.month = (chosen or date.today()).replace(day=1)
         self._show_month()
         self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.done, content=self.content)
-        self.sheet.present(focus=self.buttons[1])
+        self.sheet.present(focus=self.grid)
 
     def cancel(self) -> None:
         if self.sheet is not None and not self.sheet.closing:
@@ -2476,6 +2671,7 @@ class DaySheet:
 
     def _choose(self, day: date) -> None:
         self.chosen = day
+        self.month = day.replace(day=1)
         self._show_month()
 
     def _show_month(self) -> None:
@@ -2823,6 +3019,7 @@ class VisitsPage(ctk.CTkFrame):
         )
         self.tabs.grid_columnconfigure((0, 1), weight=1, uniform="segment")
         self.tabs.set("Today")
+        keyboard_choice(self.tabs)
         self.tabs.grid(row=0, column=0, sticky="w")
 
         self.nav = ctk.CTkFrame(bar, fg_color="transparent")
@@ -2861,6 +3058,7 @@ class VisitsPage(ctk.CTkFrame):
         )
         self.search.grid(row=0, column=2, sticky="e")
         self.search.bind("<KeyRelease>", lambda _e: self._search_changed(), add="+")
+        self.search._entry.configure(takefocus=lambda _name: 1 if FocusRing.in_view(self.search) else 0)
         self._searched = ""
 
         self.summary = ctk.CTkLabel(self, text="", font=f.callout, text_color=TOKENS["secondary"], anchor="w")
@@ -2959,7 +3157,7 @@ class VisitsPage(ctk.CTkFrame):
             return
         try:
             rows = safe_csv_rows(path)
-            synced = datetime.fromtimestamp(path.stat().st_mtime)
+            copied = datetime.fromtimestamp(path.stat().st_mtime)
         except (OSError, ValueError, csv.Error) as exc:
             self._problem(
                 symbol="warning",
@@ -2967,7 +3165,7 @@ class VisitsPage(ctk.CTkFrame):
                 title="This day's visit file can't be read",
                 body="Sync again to replace it, or check the file in the visits folder.",
                 details=f"Details: {exc}",
-                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+                action=("Show Files", lambda: self.app.open_folder(RAW_DIR)),
             )
             return
 
@@ -2981,7 +3179,12 @@ class VisitsPage(ctk.CTkFrame):
         visits = f"{count} visit{'' if count == 1 else 's'}"
         if today:
             inside = sum(1 for row in rows if not row["out_time"])
-            summary = f"{visits} today, {inside} still in the library. Last synced at {synced:%H:%M}."
+            last = self.app.last_synced
+            if last is not None and last.date() == date.today():
+                when = f"Last synced at {last:%H:%M}."
+            else:
+                when = f"Copied to this PC at {copied:%H:%M}."
+            summary = f"{visits} today, {inside} still in the library. {when}"
         else:
             summary = f"{visits} on {_day_name(day)}."
         if words:
@@ -3094,6 +3297,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.synced = False
         self.converted = False
         self.reported = False
+        self.last_synced: datetime | None = None  # when this session last synced
         self.current_step = 1
         self.is_busy = False
         self.report_sheet: ReportSheet | None = None
@@ -3106,6 +3310,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.status_level = ""
 
         self.fonts = Fonts()
+        FocusRing.install(self)
         self.sidebar_items: dict[int, SidebarItem] = {}
         self.pages: dict[int, ctk.CTkFrame] = {}
         self.action_buttons: list[ctk.CTkButton] = []
@@ -3426,7 +3631,7 @@ class LibraryRegisterApp(ctk.CTk):
             justify="left",
         )
         path_label.grid(row=1, column=0, padx=12, pady=(0, 9), sticky="w")
-        open_button = push_button(folder_box.body, f, "Open Folder", lambda p=folder: _open_directory(p))
+        open_button = push_button(folder_box.body, f, "Open Folder", lambda p=folder: self.open_folder(p))
         open_button.grid(row=0, column=1, rowspan=2, padx=12)
         folder_box.body.bind(
             "<Configure>",
@@ -3654,6 +3859,19 @@ class LibraryRegisterApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Serial & Backend Operations (Background Threaded)
     # ------------------------------------------------------------------
+    def open_folder(self, path: Path) -> None:
+        """Open ``path`` in the file manager, or say why it couldn't be opened."""
+        try:
+            _open_directory(path)
+        except Exception:
+            self.set_status(f"The folder couldn't be opened. It's at {path}", level="warning")
+
+    def open_bluetooth_settings(self) -> None:
+        try:
+            _open_bluetooth_settings()
+        except Exception:
+            self.set_status("Bluetooth settings couldn't be opened. Open them from the Start menu.", level="warning")
+
     def close_connection(self) -> None:
         if self.connection is not None:
             try:
@@ -3738,7 +3956,7 @@ class LibraryRegisterApp(ctk.CTk):
                 "Pair it in Bluetooth settings if you haven't yet.",
                 "Click Sync Visits.",
             ),
-            action=("Bluetooth Settings", _open_bluetooth_settings) if BLUETOOTH_SETTINGS else None,
+            action=("Bluetooth Settings", self.open_bluetooth_settings) if BLUETOOTH_SETTINGS else None,
         )
         self.show_page(1)
         self.set_status("No reader found.", level="warning")
@@ -3810,6 +4028,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.protocol_client = protocol
         self.synced = True
         self.converted = False
+        self.last_synced = datetime.now()
         self._update_connection_badge()
         self._set_busy(False)
         if failed:
@@ -3876,6 +4095,7 @@ class LibraryRegisterApp(ctk.CTk):
     ) -> None:
         self.synced = True
         self.converted = False
+        self.last_synced = datetime.now()
         self._set_busy(False)
         self._refresh_stepper_styles()
         if failed:
@@ -3922,7 +4142,7 @@ class LibraryRegisterApp(ctk.CTk):
                 title="No Excel files were made",
                 body="None of the visit files could be read. Fix or remove them, then click Make Excel Files.",
                 details=self._skipped(failed),
-                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+                action=("Show Files", lambda: self.open_folder(RAW_DIR)),
             )
             self.set_status("No Excel files were made.", level="error")
             return
@@ -3937,7 +4157,7 @@ class LibraryRegisterApp(ctk.CTk):
                 title=f"{count} visit file{'s' if count > 1 else ''} couldn't be made into Excel",
                 body="Reports leave out their visits. Fix or remove them, then make the Excel files again.",
                 details=self._skipped(failed),
-                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+                action=("Show Files", lambda: self.open_folder(RAW_DIR)),
             )
         self.show_page(3)
         skipped = f", {len(failed)} skipped" if failed else ""
@@ -3978,7 +4198,7 @@ class LibraryRegisterApp(ctk.CTk):
                 title="The Excel files weren't made",
                 body="A visit file may be damaged. Fix or remove it, then click Make Excel Files.",
                 details=f"Details: {exc}",
-                action=("Show Files", lambda: _open_directory(RAW_DIR)),
+                action=("Show Files", lambda: self.open_folder(RAW_DIR)),
             )
             self.set_status("The Excel files weren't made.", level="error")
 
