@@ -11,6 +11,7 @@ Pillow (pip install pillow) is optional.
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
@@ -1847,6 +1848,11 @@ class Sheet:
             for sequence, action in (("<Escape>", self.on_cancel), ("<Return>", self.on_confirm),
                                      ("<KP_Enter>", self.on_confirm))
         ]
+        for sequence, step in (("<Tab>", 1), ("<Shift-Tab>", -1), ("<ISO_Left_Tab>", -1)):
+            try:
+                self._keys.append((sequence, self.app.bind(sequence, lambda _e, s=step: self._move_focus(s))))
+            except tk.TclError:
+                pass
         self.canvas.bind("<Configure>", self._on_resize)
 
         self._paint()
@@ -1857,6 +1863,23 @@ class Sheet:
             self.spread.animate_to(1.0)
         if focus is not None:
             focus.focus_set()
+
+    def _move_focus(self, step: int) -> str:
+        """Tab moves between the sheet's own controls only."""
+        inside = str(self.content)
+        try:
+            widget = self.app.focus_get()
+        except (KeyError, tk.TclError):
+            widget = None
+        widget = widget or self.content
+        for _ in range(500):
+            widget = widget.tk_focusNext() if step > 0 else widget.tk_focusPrev()
+            if widget is None:
+                break
+            if str(widget).startswith(inside + "."):
+                widget.focus_set()
+                break
+        return "break"
 
     def dismiss(self, then: Callable[[], None] | None = None) -> None:
         """Close the sheet, then call ``then``."""
@@ -2535,6 +2558,7 @@ class VisitsTable(ctk.CTkFrame):
         self.rows: list[tuple[str, ...]] = []
         self.hovered: int | None = None
         self._fades: dict[tuple, object] = {}
+        self._wheel_rest = 0.0  # part of a row scrolled but not shown yet
         self._redraw_timer: str | None = None
         self._snap_fades = True
         self._top_fade = Spring(self, lambda _v: self._draw_fades(), response=0.24, damping=1.0, precision=0.01)
@@ -2661,6 +2685,8 @@ class VisitsTable(ctk.CTkFrame):
         """The box colour fading to clear, ``level`` of LEVELS strong."""
         width = self.canvas.winfo_width()
         key = (level, bottom, width, _pick(TOKENS["box"]))
+        if any(cached[2] != width for cached in self._fades):
+            self._fades.clear()  # keep pictures for the current width only
         picture = self._fades.get(key)
         if picture is None:
             height = self.fade_height
@@ -2711,10 +2737,17 @@ class VisitsTable(ctk.CTkFrame):
 
     # -- input ------------------------------------------------------------
     def _wheel(self, event) -> str:
-        if event.num == 4 or getattr(event, "delta", 0) > 0:
-            self.canvas.yview_scroll(-1, "units")
+        """Three rows a wheel notch; touchpads scroll by as much as they move."""
+        if event.num in (4, 5):
+            rows = -3 if event.num == 4 else 3
+        elif sys.platform == "darwin":
+            rows = -event.delta
         else:
-            self.canvas.yview_scroll(1, "units")
+            self._wheel_rest -= event.delta * 3 / 120
+            rows = math.trunc(self._wheel_rest)
+            self._wheel_rest -= rows
+        if rows:
+            self.canvas.yview_scroll(rows, "units")
         self._hover(event)
         return "break"
 
@@ -2840,6 +2873,17 @@ class VisitsPage(ctk.CTkFrame):
         self.table_box.body.grid_rowconfigure(0, weight=1)
         self.table = VisitsTable(self.table_box.body, self.COLUMNS, f)
         self.table.grid(row=0, column=0, padx=0, pady=(2, 6), sticky="nsew")
+        self._at_midnight()
+
+    def _at_midnight(self) -> None:
+        """Move Today on to the new day while the page is open."""
+        now = datetime.now()
+        if getattr(self, "_date", None) not in (None, now.date()) and self.app.current_step == self.app.VISITS:
+            self.refresh()
+        self._date = now.date()
+        tomorrow = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+        wait = (tomorrow - now).total_seconds() + 1
+        self.after(round(min(wait, 3600) * 1000), self._at_midnight)
 
     def groups(self) -> list[tuple[list[tk.Misc], tuple[str, str]]]:
         """What fades in when the page is shown."""
@@ -2915,7 +2959,8 @@ class VisitsPage(ctk.CTkFrame):
             return
         try:
             rows = safe_csv_rows(path)
-        except (OSError, ValueError) as exc:
+            synced = datetime.fromtimestamp(path.stat().st_mtime)
+        except (OSError, ValueError, csv.Error) as exc:
             self._problem(
                 symbol="warning",
                 colour="icon_orange",
@@ -2936,7 +2981,6 @@ class VisitsPage(ctk.CTkFrame):
         visits = f"{count} visit{'' if count == 1 else 's'}"
         if today:
             inside = sum(1 for row in rows if not row["out_time"])
-            synced = datetime.fromtimestamp(path.stat().st_mtime)
             summary = f"{visits} today, {inside} still in the library. Last synced at {synced:%H:%M}."
         else:
             summary = f"{visits} on {_day_name(day)}."
@@ -3939,7 +3983,7 @@ class LibraryRegisterApp(ctk.CTk):
             self.set_status("The Excel files weren't made.", level="error")
 
     def open_report_popup(self) -> None:
-        if self.is_busy or self.report_sheet is not None:
+        if self.is_busy or self.report_sheet or self.settings_sheet or self.day_sheet:
             return
         if not self.converted:
             self.set_status("Make the Excel files first, then make a report.", level="warning")
