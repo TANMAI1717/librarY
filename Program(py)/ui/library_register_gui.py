@@ -2566,7 +2566,7 @@ class VisitsPage(ctk.CTkFrame):
         self.summary.grid(row=2, column=0, padx=4, pady=(12, 6), sticky="w")
 
         self.table_box = Box(self)
-        self.table_box.grid(row=3, column=0, sticky="nsew")
+        self.table_box.grid(row=3, column=0, pady=(0, 16), sticky="nsew")
         self.table_box.grid_rowconfigure(0, weight=1)
         self.table_box.body.grid(sticky="nsew")
         self.table_box.body.grid_rowconfigure(0, weight=1)
