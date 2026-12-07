@@ -1,1 +1,123 @@
-![UI Image](Documents/Screenshot%202026-11-07%20192048.png)
+<div align="center">
+
+# Library Register
+
+**A visitor register for a library: tap a card in, tap it out.**
+
+A desk reader saves each visit. A desktop app collects the visits and turns
+them into Excel files and reports.
+
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![ESP32](https://img.shields.io/badge/Reader-ESP32-E7352C?logo=espressif&logoColor=white)
+![Excel](https://img.shields.io/badge/Exports-Excel-217346)
+
+[How it works](#how-it-works) •
+[Get started](#get-started) •
+[Desk reader](#desk-reader) •
+[Project layout](#project-layout)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Documents/preview-dark.png">
+  <img alt="The Library Register app on its Sync visits step" src="Documents/preview-light.png" width="760">
+</picture>
+
+</div>
+
+## How it works
+
+| Step | What happens |
+| :--- | :--- |
+| **Tap in, tap out** | Visitors tap their card on the desk reader when they arrive and again when they leave. The reader saves each day's visits to its SD card. |
+| **Sync visits** | The app copies each day's file to the PC over Bluetooth. |
+| **Make Excel files** | Each day becomes a workbook with a visits sheet and a summary by department. |
+| **Make a report** | The app counts faculty and student visits per department for any range of dates. |
+
+## Get started
+
+**1. Install the requirements** (Python 3.10 or later):
+
+```sh
+pip install customtkinter pyserial openpyxl pillow
+```
+
+**2. Pair the reader.** Pair `LibraryRegister-ESP32` in your computer's
+Bluetooth settings.
+
+**3. Run the app:**
+
+```sh
+cd "Program(py)/ui"
+python library_register_gui.py
+```
+
+> [!TIP]
+> Open **Settings** in the bottom-left corner of the app to change:
+> - **Display:** Larger Text, Default or More Space
+> - **Appearance:** Light, Dark or Auto
+> - **Animations:** On, Off or Auto
+>
+> Your choices are saved for next time.
+
+> [!NOTE]
+> Pillow is optional. The app runs without it.
+
+## Desk reader
+
+The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_registrar_code.cpp).
+
+| Part | Job |
+| :--- | :--- |
+| ESP32-WROOM | Runs the reader and sends files over Bluetooth |
+| RC522 NFC reader | Reads visitor cards (NTAG213 stickers) |
+| DS3231 clock | Keeps the time of each visit |
+| microSD module | Stores one CSV file per day |
+
+<details>
+<summary><b>Wiring</b></summary>
+
+<br>
+
+| Connection | ESP32 pin |
+| :--- | :---: |
+| RC522 SDA (SS) | 5 |
+| RC522 RST | 22 |
+| SD card CS | 4 |
+| SPI SCK / MISO / MOSI (shared) | 18 / 19 / 23 |
+| DS3231 SDA / SCL | 21 / 26 |
+
+</details>
+
+<details>
+<summary><b>Writing a visitor card</b></summary>
+
+<br>
+
+1. Hold the card on the reader.
+2. Send this over USB serial at 115200 baud:
+
+   ```text
+   WRITE|USN|Name|Department|Year|VisitorType
+   ```
+
+   For example:
+
+   ```text
+   WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
+   ```
+
+The visitor's details are stored on the card itself.
+
+</details>
+
+## Project layout
+
+```text
+Program(py)/
+├── ui/                       Desktop app and its fonts
+└── back/                     Bluetooth sync, Excel files and reports
+    └── LibraryRegisterData/  Synced CSVs, Excel files and saved reports
+esp32_codes_1/                Desk reader firmware
+Documents/                    Screenshots
+```
