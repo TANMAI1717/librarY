@@ -1294,6 +1294,8 @@ class SidebarItem(ctk.CTkFrame):
             self.pressed = False
             self._press.animate_to(0.0, response=0.2)
             self._icon_scale.animate_to(1.0, response=0.3, damping=0.6)
+        if _event is not None and not (0 <= _event.x < self.winfo_width() and 0 <= _event.y < self.winfo_height()):
+            return  # let go away from the row
         if self.enabled:
             self.command()
         elif not self.unlocked:
@@ -3437,7 +3439,8 @@ class VisitsPage(ctk.CTkFrame):
             placeholder_text_color=TOKENS["tertiary"],
         )
         self.search.grid(row=0, column=2, sticky="e")
-        self.search.bind("<KeyRelease>", lambda _e: self._search_changed(), add="+")
+        for sequence in ("<KeyRelease>", "<<Paste>>", "<<Cut>>", "<ButtonRelease-2>"):
+            self.search.bind(sequence, lambda _e: self.after_idle(self._search_changed), add="+")
         self.search._entry.configure(takefocus=lambda _name: 1 if FocusRing.in_view(self.search) else 0)
         self._searched = ""
 
@@ -4390,7 +4393,7 @@ class LibraryRegisterApp(ctk.CTk):
             self.set_status("The reader has no visits yet.", level="info")
             return
         if isinstance(exc, PermissionError):
-            name = Path(exc.filename).name if exc.filename else "A visit file"
+            name = Path(exc.filename2 or exc.filename).name if (exc.filename2 or exc.filename) else "A visit file"
             self._show_notice(
                 step,
                 symbol="lock",
@@ -4516,8 +4519,10 @@ class LibraryRegisterApp(ctk.CTk):
         self._sync_status(downloaded, refreshed, unchanged, failed)
 
     def _on_retry_error(self, exc: Exception) -> None:
+        port = self.device_port
+        self.close_connection()  # the next Sync Again looks for the reader afresh
         self._set_busy(False)
-        self._sync_problem(exc, self.device_port, 2)
+        self._sync_problem(exc, port, 2)
 
     def convert_files(self) -> None:
         if self.is_busy:
@@ -4593,7 +4598,7 @@ class LibraryRegisterApp(ctk.CTk):
             )
             self.set_status("No visit files yet.", level="info")
         elif isinstance(exc, PermissionError):
-            name = Path(exc.filename).name if exc.filename else "An Excel file"
+            name = Path(exc.filename2 or exc.filename).name if (exc.filename2 or exc.filename) else "An Excel file"
             self._show_notice(
                 2,
                 symbol="lock",
@@ -4851,7 +4856,7 @@ class LibraryRegisterApp(ctk.CTk):
     def _on_report_error(self, exc: Exception) -> None:
         self._set_busy(False)
         if isinstance(exc, PermissionError):
-            name = Path(exc.filename).name if exc.filename else "The report file"
+            name = Path(exc.filename2 or exc.filename).name if (exc.filename2 or exc.filename) else "The report file"
             self._show_notice(
                 3,
                 symbol="lock",
