@@ -12,7 +12,6 @@ them into Excel files and reports.
 ![Excel](https://img.shields.io/badge/Exports-Excel-217346)
 
 [How it works](#how-it-works) •
-[Download](#download-for-windows) •
 [Get started](#get-started) •
 [Desk reader](#desk-reader) •
 [Project layout](#project-layout)
@@ -37,39 +36,25 @@ them into Excel files and reports.
 
 ## Get started
 
-## Download for Windows
+### Windows app
 
 <div align="center">
 
-
-
-
 [![Download for Windows](https://img.shields.io/badge/Windows-Download%20%E2%AC%87-0078D4?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgNC4yIDEwLjYgMi45djguM0gxVjQuMlptMTAuOC0xLjVMMjMgMXYxMC4ySDExLjhWMi43Wk0xIDEyLjRoOS42djguM0wxIDE5LjN2LTYuOVptMTAuOCAwSDIzdjEwLjJsLTExLjItMS42VjEyLjRaIi8+PC9zdmc+&logoWidth=24)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha/LibraryRegister.exe)
-
-
-
-**LibraryRegister.exe · Windows 10/11**
 
 </div>
 
-1. Download `LibraryRegister.exe` using the button above.
-2. Run the downloaded executable.
-3. Pair `LibraryRegister-ESP32` in your Windows Bluetooth settings.
-4. Open Library Register and connect to your reader.
+1. Download `LibraryRegister.exe` with the button above and run it.
+2. Pair `LibraryRegister-ESP32` in your Windows Bluetooth settings.
+3. Open Library Register and connect to your reader.
 
 > [!NOTE]
-> The Windows executable is a standalone application. Python installation is not required.
+> The app is standalone, so you don't need Python.
 
 > [!WARNING]
-> **Antivirus false positives**
->
-> Windows Defender or other antivirus software may occasionally flag `LibraryRegister.exe` as a potential threat. This can happen with applications packaged using PyInstaller, particularly unsigned executables.
->
-> This warning may be a false positive. However, always download the application from this official GitHub repository and verify the file before running it. If your antivirus detects a threat, do not disable your antivirus or ignore the warning blindly.
+> Antivirus software may flag `LibraryRegister.exe` by mistake, because it is an unsigned PyInstaller app. Download it only from this repository, and don't switch your antivirus off to run it.
 
-
-**OR**
-
+### From source
 
 **1. Install the requirements** (Python 3.10 or later):
 
@@ -94,9 +79,6 @@ python library_register_gui.py
 > - **Animations:** On, Off or Auto
 >
 > Your choices are saved for next time.
-
-> [!NOTE]
-> Pillow is optional. The app runs without it.
 
 ## Desk reader
 
