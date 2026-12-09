@@ -199,11 +199,13 @@ int parseCsvLine(const String &line, String fields[], int maxFields) {
         field += '"'; ++i;
       } else quoted = !quoted;
     } else if (c == ',' && !quoted) {
-      if (count < maxFields) fields[count++] = field;
+      if (count == maxFields) return 0;
+      fields[count++] = field;
       field = "";
     } else field += c;
   }
-  if (count < maxFields) fields[count++] = field;
+  if (quoted || count == maxFields) return 0;
+  fields[count++] = field;
   return count;
 }
 
@@ -541,7 +543,7 @@ void bluetoothList() {
     return;
   }
   File root = SD.open("/");
-  if (!root) { SerialBT.println("END"); return; }
+  if (!root) { SerialBT.println("ERROR|SD_OPEN_FAILED"); return; }
   File entry = root.openNextFile();
   while (entry) {
     if (!entry.isDirectory()) {
@@ -577,16 +579,27 @@ void bluetoothGet(const String &filename) {
     SerialBT.println("ERROR|NOT_FOUND");
     return;
   }
-  uint32_t size = file.size();
+  uint32_t remaining = file.size();
   SerialBT.print("DATA|");
   SerialBT.print(filename);
   SerialBT.print('|');
-  SerialBT.println(size);
-  // Header line is followed by exactly size raw bytes.
+  SerialBT.println(remaining);
+  // Once the binary body starts, the desktop expects the advertised byte count.
+  // Stop on I/O failure so it rejects the short transfer rather than reading an
+  // error message as CSV data.
   uint8_t buffer[128];
-  while (file.available()) {
-    size_t n = file.read(buffer, sizeof(buffer));
-    if (n) SerialBT.write(buffer, n);
+  while (remaining) {
+    size_t requested = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    size_t count = file.read(buffer, requested);
+    if (count == 0 || count > requested) {
+      Serial.println(F("Bluetooth transfer stopped: could not read the daily CSV."));
+      break;
+    }
+    if (SerialBT.write(buffer, count) != count) {
+      Serial.println(F("Bluetooth transfer stopped: could not send the daily CSV."));
+      break;
+    }
+    remaining -= count;
   }
   file.close();
 }
@@ -595,9 +608,9 @@ void handleBluetoothCommand(const String &command) {
   if (command == "PING") {
     SerialBT.println("PONG|LibraryRegister-ESP32|1");
   } else if (command == "LIST") {
-    if (sdReady) bluetoothList(); else SerialBT.println("END");
+    if (sdReady) bluetoothList(); else SerialBT.println("ERROR|SD_UNAVAILABLE");
   } else if (command.startsWith("GET|")) {
-    bluetoothGet(command.substring(4));
+    if (sdReady) bluetoothGet(command.substring(4)); else SerialBT.println("ERROR|SD_UNAVAILABLE");
   } else {
     SerialBT.println("ERROR|UNKNOWN_COMMAND");
   }
