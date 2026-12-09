@@ -13,6 +13,7 @@ them into Excel files and reports.
 
 [How it works](#how-it-works) •
 [Get started](#get-started) •
+[Downloads](#windows-app) •
 [Desk reader](#desk-reader) •
 [Project layout](#project-layout)
 
