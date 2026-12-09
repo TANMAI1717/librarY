@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import re
 import time
+import zipfile
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -214,7 +215,8 @@ def safe_csv_rows(
     """Read a daily CSV and normalize supported legacy identity headers.
 
     A row with no roll no/USN raises ValueError. If ``skipped`` is given, such
-    rows are appended to it (with a ``reason``) and the other rows are kept.
+    rows, and rows with too few or too many columns, are appended to it (with a
+    ``reason``) and the other rows are kept.
     """
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -237,6 +239,17 @@ def safe_csv_rows(
                 field: (raw.get(header_map[field]) or "").strip()
                 for field in CSV_FIELDS
             }
+
+            if skipped is not None and (
+                None in raw
+                or any(raw.get(header) is None for header in reader.fieldnames)
+            ):
+                skipped.append({
+                    **row,
+                    "file": path.name,
+                    "reason": f"wrong number of columns on CSV line {line_number}",
+                })
+                continue
 
             if not row["roll no/usn no"]:
                 reason = f"roll no/USN is empty on CSV line {line_number}"
@@ -408,6 +421,15 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
     temporary.replace(output_path)
 
 
+def workbook_is_readable(xlsx_path: Path) -> bool:
+    """Quick check that an existing workbook is a complete Excel file."""
+    try:
+        with zipfile.ZipFile(xlsx_path) as archive:
+            return "xl/workbook.xml" in archive.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
     """Check whether an existing Visits sheet matches the current source CSV."""
     try:
@@ -494,7 +516,11 @@ def convert_all_daily_csvs() -> tuple[int, int, list[str], list[str]]:
     for _, csv_path in csv_files:
         xlsx_path = EXCEL_DIR / f"{csv_path.stem}.xlsx"
 
-        if xlsx_path.exists() and csv_path.name not in newest_three:
+        if (
+            xlsx_path.exists()
+            and csv_path.name not in newest_three
+            and workbook_is_readable(xlsx_path)
+        ):
             skipped.append(xlsx_path.name)
             continue
 
@@ -585,6 +611,7 @@ def build_statistics_report(
     found_dates: set[date] = set()
     total_rows_seen = 0
     classified_rows = 0
+    unreadable_files = 0
 
     for csv_path in RAW_DIR.glob("*.csv"):
         file_date = parse_daily_filename(csv_path.name)
@@ -598,7 +625,9 @@ def build_statistics_report(
             skipped_rows: list[dict[str, str]] = []
             rows = safe_csv_rows(csv_path, skipped=skipped_rows)
             unmapped_rows.extend(skipped_rows)
+            total_rows_seen += len(skipped_rows)
         except Exception as exc:
+            unreadable_files += 1
             unmapped_rows.append({
                 "file": csv_path.name,
                 "roll no/usn no": "",
@@ -833,8 +862,13 @@ def build_statistics_report(
     notes.append(["Classified visits", str(classified_rows)])
     notes.append([
         "Unmapped rows",
-        f"{len(unmapped_rows)} row(s) require department/type mapping review.",
+        f"{len(unmapped_rows) - unreadable_files} row(s) require department/type mapping review.",
     ])
+    if unreadable_files:
+        notes.append([
+            "Unreadable files",
+            f"{unreadable_files} file(s) could not be read; see the Unmapped sheet.",
+        ])
     notes.append([
         "No. of Days",
         f"{len(all_days)} calendar days, including Sundays and holidays.",
@@ -1130,12 +1164,21 @@ def sync_remote_csvs(
             failed.append(str(exc))
             continue
 
-        if (
-            destination.exists()
-            and destination.read_bytes() == data
-        ):
-            unchanged += 1
-            continue
+        if destination.exists():
+            saved = destination.read_bytes()
+
+            if saved == data:
+                unchanged += 1
+                continue
+
+            # Visits are only ever added or completed, so a copy with fewer
+            # rows is incomplete: keep the one already saved.
+            if data.count(b"\n") < saved.count(b"\n"):
+                failed.append(
+                    f"{filename}: the reader's copy has fewer visits than the "
+                    "saved one, so the saved copy was kept"
+                )
+                continue
 
         was_existing = destination.exists()
         temporary = destination.with_suffix(".part")
