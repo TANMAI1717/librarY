@@ -12,7 +12,7 @@ but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 See the LICENSE file for details.
 """
-
+from __future__ import annotations
 """Backend for the Library Register application.
  
 This module contains Bluetooth SPP communication, CSV synchronization,
@@ -20,7 +20,7 @@ Excel conversion, and date-range visitor statistics. It intentionally contains
 no GUI code; the existing CustomTkinter UI can continue importing its API.
 """
 
-from __future__ import annotations
+
 
 import csv
 import io
