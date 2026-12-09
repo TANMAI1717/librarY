@@ -4157,10 +4157,17 @@ class LibraryRegisterApp(ctk.CTk):
         self.reader_dot.configure(fg_color=TOKENS["green" if connected else "tertiary"])
         self.reader_value.configure(text=self.device_port if connected else "Not connected")
 
+    def _has_saved_visits(self) -> bool:
+        """True when visit files from an earlier sync are already on this PC."""
+        try:
+            return any(parse_daily_filename(path.name) for path in RAW_DIR.glob("*.csv"))
+        except OSError:
+            return False
+
     def _on_step_clicked(self, step_num: int) -> None:
         if self.is_busy:
             return
-        if step_num == 2 and not self.synced:
+        if step_num == 2 and not (self.synced or self._has_saved_visits()):
             self.set_status("Sync visits first. Make Excel files opens after a successful sync.", level="warning")
             return
         if step_num == 3 and not self.converted:
@@ -4250,7 +4257,7 @@ class LibraryRegisterApp(ctk.CTk):
         self._page_out = self._page_in = None
 
     def _refresh_stepper_styles(self) -> None:
-        unlocked = {1: True, 2: self.synced, 3: self.converted}
+        unlocked = {1: True, 2: self.synced or self._has_saved_visits(), 3: self.converted}
         done = {1: self.synced, 2: self.converted, 3: self.reported}
         for step, item in self.sidebar_items.items():
             item.set_state(
@@ -4336,7 +4343,11 @@ class LibraryRegisterApp(ctk.CTk):
         self.close_connection()
 
         def worker() -> None:
-            connection, port = self._find_device()
+            try:
+                connection, port = self._find_device()
+            except Exception as exc:
+                self.after(0, lambda err=exc: self._on_search_error(err))
+                return
             if connection is None or port is None:
                 self.after(0, self._on_device_not_found)
                 return
@@ -4358,6 +4369,11 @@ class LibraryRegisterApp(ctk.CTk):
                 self.after(0, lambda err=exc: self._on_sync_error(connection, port, protocol, err))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_search_error(self, exc: Exception) -> None:
+        self._set_busy(False)
+        self._sync_problem(exc, None, 1)
+        self.show_page(1)
 
     def _on_device_not_found(self) -> None:
         self._set_busy(False)
@@ -4442,15 +4458,35 @@ class LibraryRegisterApp(ctk.CTk):
         self.connection = connection
         self.device_port = port
         self.protocol_client = protocol
+        self._update_connection_badge()
+        if self._nothing_synced(downloaded, refreshed, unchanged, failed):
+            return
         self.synced = True
         self.converted = False
         self.last_synced = datetime.now()
-        self._update_connection_badge()
         self._set_busy(False)
         if failed:
             self._show_sync_skipped(failed)
         self.show_page(2)
         self._sync_status(downloaded, refreshed, unchanged, failed)
+
+    def _nothing_synced(self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]) -> bool:
+        """Handle a sync where every visit file was rejected; True when it did."""
+        if not failed or downloaded or refreshed or unchanged:
+            return False
+        self._set_busy(False)
+        self._refresh_stepper_styles()
+        self._show_notice(
+            1,
+            symbol="error",
+            colour="icon_red",
+            title="No visit files could be synced",
+            body="The reader's files were rejected, so nothing new was saved. Click Sync Visits to try again.",
+            details=self._skipped(failed),
+        )
+        self.show_page(1)
+        self.set_status("No visit files could be synced.", level="error")
+        return True
 
     def _show_sync_skipped(self, failed: list[str]) -> None:
         count = len(failed)
@@ -4509,6 +4545,8 @@ class LibraryRegisterApp(ctk.CTk):
     def _on_retry_success(
         self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]
     ) -> None:
+        if self._nothing_synced(downloaded, refreshed, unchanged, failed):
+            return
         self.synced = True
         self.converted = False
         self.last_synced = datetime.now()
@@ -4527,7 +4565,7 @@ class LibraryRegisterApp(ctk.CTk):
     def convert_files(self) -> None:
         if self.is_busy:
             return
-        if not self.synced:
+        if not (self.synced or self._has_saved_visits()):
             self.set_status("Sync visits first, then make the Excel files.", level="warning")
             return
 

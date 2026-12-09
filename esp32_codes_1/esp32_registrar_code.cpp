@@ -264,7 +264,20 @@ bool hasRoomForRecord() {
 bool writeVisitorCard(const VisitorCard &record) {
   if (!isType2Tag() || !hasRoomForRecord()) return false;
   const uint8_t *source = reinterpret_cast<const uint8_t *>(&record);
-  for (byte i = 0; i < CARD_PAGE_COUNT; ++i) {
+  // Page 0 holds the "LIBR" marker. Blank it first and write it last, so a sticker
+  // pulled away part-way reads as empty instead of a mix of old and new details.
+  byte blankPage[CARD_PAGE_SIZE] = {0, 0, 0, 0};
+  MFRC522::StatusCode blanked =
+      rfid.MIFARE_Ultralight_Write(CARD_FIRST_PAGE, blankPage, CARD_PAGE_SIZE);
+  if (blanked != MFRC522::STATUS_OK) {
+    Serial.print(F("NFC write failed at page "));
+    Serial.print(CARD_FIRST_PAGE);
+    Serial.print(F(": "));
+    Serial.println(rfid.GetStatusCodeName(blanked));
+    return false;
+  }
+  for (byte n = 1; n <= CARD_PAGE_COUNT; ++n) {
+    byte i = n % CARD_PAGE_COUNT;   // pages 1..23, then page 0 last
     byte buffer[CARD_PAGE_SIZE];
     memcpy(buffer, source + i * CARD_PAGE_SIZE, CARD_PAGE_SIZE);
     MFRC522::StatusCode status =
@@ -302,7 +315,34 @@ void finishCardSession() {
 }
 
 // ------------------------------- CSV log ----------------------------------
+// If power was lost while a day's file was being replaced, bring the old copy back.
+void restoreDailyFile(const String &path) {
+  String backupPath = path + ".bak";
+  if (!SD.exists(path) && SD.exists(backupPath)) SD.rename(backupPath, path);
+}
+
+void restoreInterruptedFiles() {
+  File root = SD.open("/");
+  if (!root) return;
+  String pending[8];
+  int count = 0;
+  File entry = root.openNextFile();
+  while (entry) {
+    String name = String(entry.name());
+    int slash = name.lastIndexOf('/');
+    if (slash >= 0) name = name.substring(slash + 1);
+    if (!entry.isDirectory() && name.endsWith(".csv.bak") && count < 8) {
+      pending[count++] = "/" + name.substring(0, name.length() - 4);
+    }
+    entry.close();
+    entry = root.openNextFile();
+  }
+  root.close();
+  for (int i = 0; i < count; ++i) restoreDailyFile(pending[i]);
+}
+
 bool ensureDailyFile(const String &path) {
+  restoreDailyFile(path);
   if (SD.exists(path)) return true;
   File file = SD.open(path, FILE_WRITE);
   if (!file) return false;
@@ -333,9 +373,11 @@ bool recordVisit(const VisitorCard &visitor) {
   String latestOpenLine;
   size_t lineStart = 0;
   size_t latestOpenStart = 0;
+  int lastByte = '\n';
 
   while (input.available()) {
     int ch = input.read();
+    if (ch != -1) lastByte = ch;
     if (ch == '\n' || ch == -1) {
       String fields[8];
       int n = parseCsvLine(currentLine, fields, 8);
@@ -368,33 +410,54 @@ bool recordVisit(const VisitorCard &visitor) {
         replacement += csvEscape(fields[i]);
       }
       String tempPath = path + ".tmp";
+      String backupPath = path + ".bak";
+      SD.remove(tempPath);
       File src = SD.open(path, FILE_READ);
       File dst = SD.open(tempPath, FILE_WRITE);
       if (!src || !dst) { if (src) src.close(); if (dst) dst.close(); return false; }
       size_t pos = 0;
       String line;
       bool replaced = false;
+      bool wroteAll = true;
+      auto put = [&](const String &text) {
+        if (dst.println(text) < (size_t)text.length()) wroteAll = false;
+      };
       while (src.available()) {
         int ch = src.read();
         if (ch == '\n' || ch == -1) {
           if (!replaced && pos == latestOpenStart) {
-            dst.println(replacement);
+            put(replacement);
             replaced = true;
           } else {
-            dst.println(line);
+            put(line);
           }
           line = "";
           pos = src.position();
         } else if (ch != '\r') line += (char)ch;
       }
       if (line.length()) {
-        if (!replaced && pos == latestOpenStart) dst.println(replacement);
-        else dst.println(line);
+        if (!replaced && pos == latestOpenStart) {
+          put(replacement);
+          replaced = true;
+        } else {
+          put(line);
+        }
       }
       src.close(); dst.close();
-      if (!replaced) { SD.remove(tempPath); return false; }
-      SD.remove(path);
-      if (!SD.rename(tempPath, path)) return false;
+      if (!replaced || !wroteAll) {
+        if (!wroteAll) Serial.println(F("CHECK-OUT failed: could not write to the SD card."));
+        SD.remove(tempPath);
+        return false;
+      }
+      // Keep the old file until the new one is in place.
+      SD.remove(backupPath);
+      if (!SD.rename(path, backupPath)) { SD.remove(tempPath); return false; }
+      if (!SD.rename(tempPath, path)) {
+        SD.rename(backupPath, path);
+        SD.remove(tempPath);
+        return false;
+      }
+      SD.remove(backupPath);
       Serial.println(F("CHECK-OUT recorded."));
       return true;
     }
@@ -406,8 +469,13 @@ bool recordVisit(const VisitorCard &visitor) {
                csvEscape(visitor.department) + "," + csvEscape(visitor.year) + "," +
                csvEscape(visitor.visitorType) + "," + csvEscape(targetDate) + "," +
                csvEscape(timeString(now)) + ",\"\"";
-  output.println(row);
+  if (lastByte != '\n') output.print("\n");
+  size_t written = output.println(row);
   output.close();
+  if (written < (size_t)row.length()) {
+    Serial.println(F("CHECK-IN failed: could not write to the SD card."));
+    return false;
+  }
   Serial.println(F("CHECK-IN recorded."));
   return true;
 }
@@ -496,15 +564,13 @@ void pollBluetooth() {
 
 // -------------------------- USB card registration ------------------------
 void writeCardFromSerial(const String &line) {
-  String parts[6];
-  int count = parseCsvLine(line, parts, 6); // command uses |, parse separately below.
-  (void)count;
   String values[6];
   int valueCount = 0;
   int start = 0;
   for (int i = 0; i <= line.length(); ++i) {
     if (i == line.length() || line[i] == '|') {
-      if (valueCount < 6) values[valueCount++] = line.substring(start, i);
+      if (valueCount < 6) values[valueCount] = line.substring(start, i);
+      ++valueCount;
       start = i + 1;
     }
   }
@@ -605,6 +671,7 @@ void setup() {
 
   sdReady = SD.begin(SD_CS_PIN, SPI);
   Serial.println(sdReady ? F("microSD ready.") : F("WARNING: microSD initialisation failed."));
+  if (sdReady) restoreInterruptedFiles();
 
   rfid.PCD_Init();
   delay(4);
