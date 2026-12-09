@@ -13,7 +13,7 @@ them into Excel files and reports.
 
 [How it works](#how-it-works) •
 [Get started](#get-started) •
-[Downloads](#windows-app) •
+[Downloads](#downloads) •
 [Desk reader](#desk-reader) •
 [Project layout](#project-layout)
 
@@ -37,13 +37,15 @@ them into Excel files and reports.
 
 ## Get started
 
-### Windows app
+### Downloads
 
 <div align="center">
 
 [![Download for Windows](https://img.shields.io/badge/Windows-Download(exe)-0078D4?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgNC4yIDEwLjYgMi45djguM0gxVjQuMlptMTAuOC0xLjVMMjMgMXYxMC4ySDExLjhWMi43Wk0xIDEyLjRoOS42djguM0wxIDE5LjN2LTYuOVptMTAuOCAwSDIzdjEwLjJsLTExLjItMS42VjEyLjRaIi8+PC9zdmc+)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha/LibraryRegister.exe)  [![Download for Ubuntu](https://img.shields.io/badge/Ubuntu-Download(unstable)-E95420?logo=ubuntu&logoColor=white)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha(linux_so)/librarY)
 
 </div>
+
+### Windows app
 
 1. Download `LibraryRegister.exe` with the button above and run it.
 2. Pair `LibraryRegister-ESP32` in your Windows Bluetooth settings.
@@ -54,6 +56,16 @@ them into Excel files and reports.
 
 > [!WARNING]
 > Antivirus software may flag `LibraryRegister.exe` by mistake, because it is an unsigned PyInstaller app. Download it only from this repository, and don't switch your antivirus off to run it.
+
+### Ubuntu app (unstable)
+
+1. Download the `librarY` executable using the Ubuntu button above.
+2. Open a terminal in the directory where the file was downloaded.
+3. Make the executable runnable and launch it:
+
+   ```sh
+   chmod +x librarY
+   ./librarY
 
 ### From source
 
