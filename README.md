@@ -139,3 +139,17 @@ Program(py)/
 esp32_codes_1/                Desk reader firmware
 Documents/                    Screenshots
 ```
+
+Authors
+
+Yashwith L.
+
+<a href="https://github.com/lyashwith">
+  <img src="https://avatars.githubusercontent.com/u/313887780?s=100" alt="Yashwith L." width="70">
+</a>Vaibhav H. Poojari
+
+<a href="https://github.com/vaibuworks">
+  <img src="https://github.com/vaibuworks.png?size=100" alt="Vaibhav H. Poojari" width="70">
+</a>License
+
+This project is licensed under the GNU Affero General Public License v3.0. See "LICENSE" (LICENSE) for details.
