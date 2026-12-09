@@ -207,8 +207,15 @@ def parse_daily_filename(filename: str) -> date | None:
         return None
 
 
-def safe_csv_rows(path: Path) -> list[dict[str, str]]:
-    """Read a daily CSV and normalize supported legacy identity headers."""
+def safe_csv_rows(
+    path: Path,
+    skipped: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Read a daily CSV and normalize supported legacy identity headers.
+
+    A row with no roll no/USN raises ValueError. If ``skipped`` is given, such
+    rows are appended to it (with a ``reason``) and the other rows are kept.
+    """
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
 
@@ -232,9 +239,11 @@ def safe_csv_rows(path: Path) -> list[dict[str, str]]:
             }
 
             if not row["roll no/usn no"]:
-                raise ValueError(
-                    f"{path.name}: roll no/USN is empty on CSV line {line_number}."
-                )
+                reason = f"roll no/USN is empty on CSV line {line_number}"
+                if skipped is None:
+                    raise ValueError(f"{path.name}: {reason}.")
+                skipped.append({**row, "file": path.name, "reason": reason})
+                continue
 
             rows.append(row)
 
@@ -291,7 +300,7 @@ def style_grid(cell, *, bold=False, fill=None, horizontal="center"):
 # ---------------------------------------------------------------------------
 
 def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
-    rows = safe_csv_rows(csv_path)
+    rows = safe_csv_rows(csv_path, skipped=[])
 
     wb = Workbook()
     visits = wb.active
@@ -342,16 +351,19 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
     ])
 
     counts: dict[str, Counter[str]] = defaultdict(Counter)
+    not_counted = 0
 
     for row in rows:
         dept = normalise_department(row["department"])
         kind = normalise_type(row["visitor_type"])
 
-        if kind == "NT":
+        if kind == "NT" or dept == "NON TEACH":
             dept, kind = "NON TEACH", "NT"
 
         if dept and kind:
             counts[dept][kind] += 1
+        else:
+            not_counted += 1
 
     for dept in sorted(counts):
         counter = counts[dept]
@@ -361,6 +373,15 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
             counter["ST"],
             counter["NT"],
             counter["FA"] + counter["ST"] + counter["NT"],
+        ])
+
+    if not_counted:
+        summary.append([
+            "Not counted (unknown department or type)",
+            "",
+            "",
+            "",
+            not_counted,
         ])
 
     for cell in summary[1]:
@@ -390,7 +411,7 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
 def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
     """Check whether an existing Visits sheet matches the current source CSV."""
     try:
-        expected_rows = safe_csv_rows(csv_path)
+        expected_rows = safe_csv_rows(csv_path, skipped=[])
         workbook = load_workbook(
             xlsx_path,
             read_only=True,
@@ -574,7 +595,9 @@ def build_statistics_report(
         found_dates.add(file_date)
 
         try:
-            rows = safe_csv_rows(csv_path)
+            skipped_rows: list[dict[str, str]] = []
+            rows = safe_csv_rows(csv_path, skipped=skipped_rows)
+            unmapped_rows.extend(skipped_rows)
         except Exception as exc:
             unmapped_rows.append({
                 "file": csv_path.name,
@@ -1116,8 +1139,13 @@ def sync_remote_csvs(
 
         was_existing = destination.exists()
         temporary = destination.with_suffix(".part")
-        temporary.write_bytes(data)
-        temporary.replace(destination)
+        try:
+            temporary.write_bytes(data)
+            temporary.replace(destination)
+        except OSError as exc:
+            temporary.unlink(missing_ok=True)
+            failed.append(f"{filename}: could not be saved ({exc.strerror or exc})")
+            continue
 
         if was_existing:
             refreshed += 1
