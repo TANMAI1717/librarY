@@ -41,7 +41,7 @@ them into Excel files and reports.
 
 <div align="center">
 
-[![Download for Windows](https://img.shields.io/badge/Windows-Download(exe)-0078D4?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgNC4yIDEwLjYgMi45djguM0gxVjQuMlptMTAuOC0xLjVMMjMgMXYxMC4ySDExLjhWMi43Wk0xIDEyLjRoOS42djguM0wxIDE5LjN2LTYuOVptMTAuOCAwSDIzdjEwLjJsLTExLjItMS42VjEyLjRaIi8+PC9zdmc+)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha/LibraryRegister.exe)  [![Download for Ubuntu](https://img.shields.io/badge/Ubuntu-Download(unstable)-E95420?logo=ubuntu&logoColor=white)]
+[![Download for Windows](https://img.shields.io/badge/Windows-Download(exe)-0078D4?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgNC4yIDEwLjYgMi45djguM0gxVjQuMlptMTAuOC0xLjVMMjMgMXYxMC4ySDExLjhWMi43Wk0xIDEyLjRoOS42djguM0wxIDE5LjN2LTYuOVptMTAuOCAwSDIzdjEwLjJsLTExLjItMS42VjEyLjRaIi8+PC9zdmc+)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha/LibraryRegister.exe)  [![Download for Ubuntu](https://img.shields.io/badge/Ubuntu-Download(unstable)-E95420?logo=ubuntu&logoColor=white)](https://github.com/lyashwith/librarY/releases/download/v0.1alpha(linux_so)/librarY)
 
 </div>
 
