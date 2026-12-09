@@ -1,8 +1,5 @@
 
 """
-Copyright (C) 2026 Yashwith L.
-Copyright (C) 2026 Vaibhav H. Poojari
-
 This file is part of librarY.
 
 librarY is free software: you can redistribute it and/or modify
