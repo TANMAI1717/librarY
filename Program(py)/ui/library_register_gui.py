@@ -4157,21 +4157,22 @@ class LibraryRegisterApp(ctk.CTk):
         self.reader_dot.configure(fg_color=TOKENS["green" if connected else "tertiary"])
         self.reader_value.configure(text=self.device_port if connected else "Not connected")
 
-    def _has_saved_visits(self) -> bool:
-        """True when visit files from an earlier sync are already on this PC."""
+    def _saved_visit_dates(self) -> list[date]:
+        """Find dates that have a local visit file."""
         try:
-            return any(parse_daily_filename(path.name) for path in RAW_DIR.glob("*.csv"))
+            return sorted(
+                day
+                for path in RAW_DIR.glob("*.csv")
+                if (day := parse_daily_filename(path.name)) is not None and path.is_file()
+            )
         except OSError:
-            return False
+            return []
 
     def _on_step_clicked(self, step_num: int) -> None:
         if self.is_busy:
             return
-        if step_num == 2 and not (self.synced or self._has_saved_visits()):
-            self.set_status("Sync visits first. Make Excel files opens after a successful sync.", level="warning")
-            return
-        if step_num == 3 and not self.converted:
-            self.set_status("Make the Excel files first. Make a report opens after that.", level="warning")
+        if step_num in (2, 3) and not self._saved_visit_dates():
+            self.set_status("Sync visits first to save visit files on this PC.", level="warning")
             return
         self.show_page(step_num)
 
@@ -4257,7 +4258,8 @@ class LibraryRegisterApp(ctk.CTk):
         self._page_out = self._page_in = None
 
     def _refresh_stepper_styles(self) -> None:
-        unlocked = {1: True, 2: self.synced or self._has_saved_visits(), 3: self.converted}
+        has_saved_visits = bool(self._saved_visit_dates())
+        unlocked = {1: True, 2: has_saved_visits, 3: has_saved_visits}
         done = {1: self.synced, 2: self.converted, 3: self.reported}
         for step, item in self.sidebar_items.items():
             item.set_state(
@@ -4459,7 +4461,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.device_port = port
         self.protocol_client = protocol
         self._update_connection_badge()
-        if self._nothing_synced(downloaded, refreshed, unchanged, failed):
+        if self._nothing_synced(downloaded, refreshed, unchanged, failed, step=self.current_step):
             return
         self.synced = True
         self.converted = False
@@ -4470,21 +4472,23 @@ class LibraryRegisterApp(ctk.CTk):
         self.show_page(2)
         self._sync_status(downloaded, refreshed, unchanged, failed)
 
-    def _nothing_synced(self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]) -> bool:
-        """Handle a sync where every visit file was rejected; True when it did."""
+    def _nothing_synced(
+        self, downloaded: int, refreshed: int, unchanged: int, failed: list[str], *, step: int
+    ) -> bool:
+        """Show a failure when none of the visit files passed the sync."""
         if not failed or downloaded or refreshed or unchanged:
             return False
         self._set_busy(False)
-        self._refresh_stepper_styles()
+        retry = "Sync Again" if step == 2 else "Sync Visits"
         self._show_notice(
-            1,
+            step,
             symbol="error",
             colour="icon_red",
             title="No visit files could be synced",
-            body="The reader's files were rejected, so nothing new was saved. Click Sync Visits to try again.",
+            body="Any previously saved copies are still available. Exports omit dates without a saved copy.",
+            steps=(f"Click {retry} to try again.",),
             details=self._skipped(failed),
         )
-        self.show_page(1)
         self.set_status("No visit files could be synced.", level="error")
         return True
 
@@ -4495,8 +4499,8 @@ class LibraryRegisterApp(ctk.CTk):
             symbol="warning",
             colour="icon_orange",
             title=f"{count} visit file{'s were' if count > 1 else ' was'} skipped",
-            body="The other files synced. Visits in skipped files are left out of the Excel "
-            "files until they sync correctly; click Sync Again to retry.",
+            body="Exports use previously saved copies for skipped dates and omit dates without a saved copy.",
+            steps=("Click Sync Again to retry.",),
             details=self._skipped(failed),
         )
 
@@ -4545,7 +4549,7 @@ class LibraryRegisterApp(ctk.CTk):
     def _on_retry_success(
         self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]
     ) -> None:
-        if self._nothing_synced(downloaded, refreshed, unchanged, failed):
+        if self._nothing_synced(downloaded, refreshed, unchanged, failed, step=2):
             return
         self.synced = True
         self.converted = False
@@ -4565,8 +4569,8 @@ class LibraryRegisterApp(ctk.CTk):
     def convert_files(self) -> None:
         if self.is_busy:
             return
-        if not (self.synced or self._has_saved_visits()):
-            self.set_status("Sync visits first, then make the Excel files.", level="warning")
+        if not self._saved_visit_dates():
+            self.set_status("Sync visits first to save visit files on this PC.", level="warning")
             return
 
         self._set_busy(True)
@@ -4661,17 +4665,13 @@ class LibraryRegisterApp(ctk.CTk):
     def open_report_popup(self) -> None:
         if self.is_busy or self.report_sheet or self.settings_sheet or self.day_sheet:
             return
-        if not self.converted:
-            self.set_status("Make the Excel files first, then make a report.", level="warning")
+        dates = self._saved_visit_dates()
+        if not dates:
+            self.set_status("Sync visits first to save visit files on this PC.", level="warning")
             return
 
-        dates = sorted(
-            day
-            for path in RAW_DIR.glob("*.csv")
-            if (day := parse_daily_filename(path.name)) is not None
-        )
-        start_value = dates[0].isoformat() if dates else date.today().isoformat()
-        end_value = dates[-1].isoformat() if dates else date.today().isoformat()
+        start_value = dates[0].isoformat()
+        end_value = dates[-1].isoformat()
         sheet = self._next_report_sheet or ReportSheet(self, self._create_report, self._on_report_sheet_closed)
         self._next_report_sheet = None
         self.report_sheet = sheet

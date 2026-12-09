@@ -315,39 +315,106 @@ void finishCardSession() {
 }
 
 // ------------------------------- CSV log ----------------------------------
-// If power was lost while a day's file was being replaced, bring the old copy back.
-void restoreDailyFile(const String &path) {
+bool validDailyFilename(const String &name);
+
+// A missing canonical file with a backup indicates an interrupted replacement.
+bool restoreDailyFile(const String &path) {
   String backupPath = path + ".bak";
-  if (!SD.exists(path) && SD.exists(backupPath)) SD.rename(backupPath, path);
+  return SD.exists(path) || !SD.exists(backupPath) || SD.rename(backupPath, path);
 }
 
-void restoreInterruptedFiles() {
-  File root = SD.open("/");
-  if (!root) return;
-  String pending[8];
-  int count = 0;
-  File entry = root.openNextFile();
-  while (entry) {
-    String name = String(entry.name());
-    int slash = name.lastIndexOf('/');
-    if (slash >= 0) name = name.substring(slash + 1);
-    if (!entry.isDirectory() && name.endsWith(".csv.bak") && count < 8) {
-      pending[count++] = "/" + name.substring(0, name.length() - 4);
+bool restoreInterruptedFiles() {
+  bool restored = true;
+  String previous;
+  for (;;) {
+    File root = SD.open("/");
+    if (!root) return false;
+    String next;
+    for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+      if (!entry.isDirectory()) {
+        String name = entry.name();
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        if (name.endsWith(".bak")) {
+          name = name.substring(0, name.length() - 4);
+          if (validDailyFilename(name) && name > previous &&
+              (!next.length() || name < next) && !SD.exists("/" + name)) {
+            next = name;
+          }
+        }
+      }
+      entry.close();
     }
-    entry.close();
-    entry = root.openNextFile();
+    root.close();
+    if (!next.length()) return restored;
+    if (!restoreDailyFile("/" + next)) restored = false;
+    previous = next;
   }
-  root.close();
-  for (int i = 0; i < count; ++i) restoreDailyFile(pending[i]);
 }
 
-bool ensureDailyFile(const String &path) {
-  restoreDailyFile(path);
-  if (SD.exists(path)) return true;
-  File file = SD.open(path, FILE_WRITE);
-  if (!file) return false;
-  file.print(CSV_HEADER);
-  file.close();
+bool copyCsvBytes(File &source, File &destination, size_t bytes) {
+  uint8_t buffer[256];
+  while (bytes) {
+    size_t count = bytes < sizeof(buffer) ? bytes : sizeof(buffer);
+    if (source.read(buffer, count) != count || destination.write(buffer, count) != count) {
+      return false;
+    }
+    bytes -= count;
+  }
+  return true;
+}
+
+bool writeDailyFile(const String &path, File &source, size_t oldSize,
+                    size_t before, size_t after, const String &row, bool needsHeader,
+                    bool needsSeparator) {
+  String stagingPath = path + ".new";
+  File staged = SD.open(stagingPath, FILE_WRITE);
+  bool complete = static_cast<bool>(staged);
+  size_t expectedSize = before + row.length() + oldSize - after;
+  if (complete && needsHeader) {
+    size_t headerSize = sizeof(CSV_HEADER) - 1;
+    complete = staged.write(reinterpret_cast<const uint8_t *>(CSV_HEADER), headerSize) == headerSize;
+    expectedSize += headerSize;
+  }
+  if (complete && before) {
+    complete = source.seek(0) && copyCsvBytes(source, staged, before);
+  }
+  if (complete && needsSeparator) {
+    complete = staged.write(static_cast<uint8_t>('\n')) == 1;
+    ++expectedSize;
+  }
+  if (complete) {
+    complete = staged.write(reinterpret_cast<const uint8_t *>(row.c_str()), row.length()) == row.length();
+  }
+  if (complete && after < oldSize) {
+    complete = source.seek(after) && copyCsvBytes(source, staged, oldSize - after);
+  }
+  bool hasOriginal = static_cast<bool>(source);
+  source.close();
+  staged.close();
+
+  if (complete) {
+    File check = SD.open(stagingPath, FILE_READ);
+    complete = check && check.size() == expectedSize;
+    check.close();
+  }
+  if (!complete) {
+    SD.remove(stagingPath);
+    return false;
+  }
+
+  String backupPath = path + ".bak";
+  if (hasOriginal && ((SD.exists(backupPath) && !SD.remove(backupPath)) ||
+                      !SD.rename(path, backupPath))) {
+    SD.remove(stagingPath);
+    return false;
+  }
+  if (!SD.rename(stagingPath, path)) {
+    restoreDailyFile(path);
+    SD.remove(stagingPath);
+    return false;
+  }
+  if (hasOriginal) SD.remove(backupPath);
   return true;
 }
 
@@ -359,124 +426,88 @@ bool recordVisit(const VisitorCard &visitor) {
 
   DateTime now = rtc.now();
   String path = dailyFilename(now);
-  if (!ensureDailyFile(path)) {
-    Serial.println(F("Could not create/open daily CSV."));
+  if (!restoreDailyFile(path)) {
+    Serial.println(F("Could not restore the daily CSV backup."));
+    return false;
+  }
+  File input = SD.open(path, FILE_READ);
+  if (!input && SD.exists(path)) {
+    Serial.println(F("Could not open the daily CSV."));
     return false;
   }
 
-  // Read existing file and locate the most recent open visit for this USN today.
-  File input = SD.open(path, FILE_READ);
-  if (!input) return false;
-  String currentLine;
   String targetUSN = String(visitor.usn);
   String targetDate = isoDate(now);
+  String currentLine;
   String latestOpenLine;
+  size_t oldSize = input ? input.size() : 0;
   size_t lineStart = 0;
   size_t latestOpenStart = 0;
+  size_t latestOpenEnd = 0;
   int lastByte = '\n';
-
-  while (input.available()) {
-    int ch = input.read();
-    if (ch != -1) lastByte = ch;
-    if (ch == '\n' || ch == -1) {
-      String fields[8];
-      int n = parseCsvLine(currentLine, fields, 8);
-      if (n >= 8 && fields[0] == targetUSN && fields[5] == targetDate && fields[7].length() == 0) {
-        latestOpenLine = currentLine;
-        latestOpenStart = lineStart;
-      }
-      currentLine = "";
-      lineStart = input.position();
-    } else if (ch != '\r') currentLine += (char)ch;
-  }
-  if (currentLine.length()) {
+  auto rememberOpenLine = [&](size_t end) {
     String fields[8];
     int n = parseCsvLine(currentLine, fields, 8);
-    if (n >= 8 && fields[0] == targetUSN && fields[5] == targetDate && fields[7].length() == 0) {
+    if (n == 8 && fields[0] == targetUSN && fields[5] == targetDate && !fields[7].length()) {
       latestOpenLine = currentLine;
       latestOpenStart = lineStart;
+      latestOpenEnd = end;
+    }
+  };
+
+  for (size_t offset = 0; offset < oldSize; ++offset) {
+    int ch = input.read();
+    if (ch < 0) {
+      input.close();
+      Serial.println(F("Could not read the daily CSV."));
+      return false;
+    }
+    lastByte = ch;
+    if (ch == '\n') {
+      if (lineStart) rememberOpenLine(offset + 1);
+      currentLine = "";
+      lineStart = offset + 1;
+    } else if (ch != '\r') {
+      currentLine += static_cast<char>(ch);
     }
   }
-  input.close();
+  if (lineStart && currentLine.length()) rememberOpenLine(oldSize);
 
-  if (latestOpenLine.length()) {
+  bool checkout = latestOpenLine.length();
+  bool needsHeader = !lineStart;
+  String row;
+  if (checkout) {
     String fields[8];
-    if (parseCsvLine(latestOpenLine, fields, 8) >= 8) {
-      // Rebuild file replacing only the matching line; use a temporary file.
-      fields[7] = timeString(now);
-      String replacement;
-      for (int i = 0; i < 8; ++i) {
-        if (i) replacement += ',';
-        replacement += csvEscape(fields[i]);
-      }
-      String tempPath = path + ".tmp";
-      String backupPath = path + ".bak";
-      SD.remove(tempPath);
-      File src = SD.open(path, FILE_READ);
-      File dst = SD.open(tempPath, FILE_WRITE);
-      if (!src || !dst) { if (src) src.close(); if (dst) dst.close(); return false; }
-      size_t pos = 0;
-      String line;
-      bool replaced = false;
-      bool wroteAll = true;
-      auto put = [&](const String &text) {
-        if (dst.println(text) < (size_t)text.length()) wroteAll = false;
-      };
-      while (src.available()) {
-        int ch = src.read();
-        if (ch == '\n' || ch == -1) {
-          if (!replaced && pos == latestOpenStart) {
-            put(replacement);
-            replaced = true;
-          } else {
-            put(line);
-          }
-          line = "";
-          pos = src.position();
-        } else if (ch != '\r') line += (char)ch;
-      }
-      if (line.length()) {
-        if (!replaced && pos == latestOpenStart) {
-          put(replacement);
-          replaced = true;
-        } else {
-          put(line);
-        }
-      }
-      src.close(); dst.close();
-      if (!replaced || !wroteAll) {
-        if (!wroteAll) Serial.println(F("CHECK-OUT failed: could not write to the SD card."));
-        SD.remove(tempPath);
-        return false;
-      }
-      // Keep the old file until the new one is in place.
-      SD.remove(backupPath);
-      if (!SD.rename(path, backupPath)) { SD.remove(tempPath); return false; }
-      if (!SD.rename(tempPath, path)) {
-        SD.rename(backupPath, path);
-        SD.remove(tempPath);
-        return false;
-      }
-      SD.remove(backupPath);
-      Serial.println(F("CHECK-OUT recorded."));
-      return true;
+    parseCsvLine(latestOpenLine, fields, 8);
+    fields[7] = timeString(now);
+    for (int i = 0; i < 8; ++i) {
+      if (i) row += ',';
+      row += csvEscape(fields[i]);
     }
+  } else {
+    row = csvEscape(visitor.usn) + "," + csvEscape(visitor.name) + "," +
+          csvEscape(visitor.department) + "," + csvEscape(visitor.year) + "," +
+          csvEscape(visitor.visitorType) + "," + csvEscape(targetDate) + "," +
+          csvEscape(timeString(now)) + ",\"\"";
   }
+  row += '\n';
 
-  File output = SD.open(path, FILE_APPEND);
-  if (!output) return false;
-  String row = csvEscape(visitor.usn) + "," + csvEscape(visitor.name) + "," +
-               csvEscape(visitor.department) + "," + csvEscape(visitor.year) + "," +
-               csvEscape(visitor.visitorType) + "," + csvEscape(targetDate) + "," +
-               csvEscape(timeString(now)) + ",\"\"";
-  if (lastByte != '\n') output.print("\n");
-  size_t written = output.println(row);
-  output.close();
-  if (written < (size_t)row.length()) {
-    Serial.println(F("CHECK-IN failed: could not write to the SD card."));
+  // Old firmware could leave a short header behind after a failed write.
+  // Rebuild exact prefixes of the expected header and preserve other content.
+  if (needsHeader && (oldSize >= sizeof(CSV_HEADER) ||
+                     strncmp(CSV_HEADER, currentLine.c_str(), oldSize) != 0)) {
+    input.close();
+    Serial.println(F("Incomplete daily CSV header; existing file preserved."));
     return false;
   }
-  Serial.println(F("CHECK-IN recorded."));
+  size_t before = checkout ? latestOpenStart : (needsHeader ? 0 : oldSize);
+  size_t after = checkout ? latestOpenEnd : oldSize;
+  if (!writeDailyFile(path, input, oldSize, before, after, row, needsHeader,
+                      !checkout && !needsHeader && lastByte != '\n')) {
+    Serial.println(F("Visit write failed: could not save the daily CSV."));
+    return false;
+  }
+  Serial.println(checkout ? F("CHECK-OUT recorded.") : F("CHECK-IN recorded."));
   return true;
 }
 
@@ -491,6 +522,10 @@ bool validDailyFilename(const String &name) {
 }
 
 void bluetoothList() {
+  if (!restoreInterruptedFiles()) {
+    SerialBT.println("ERROR|SD_RESTORE_FAILED");
+    return;
+  }
   File root = SD.open("/");
   if (!root) { SerialBT.println("END"); return; }
   File entry = root.openNextFile();
@@ -519,6 +554,10 @@ void bluetoothGet(const String &filename) {
     return;
   }
   String path = "/" + filename;
+  if (!restoreDailyFile(path)) {
+    SerialBT.println("ERROR|SD_RESTORE_FAILED");
+    return;
+  }
   File file = SD.open(path, FILE_READ);
   if (!file) {
     SerialBT.println("ERROR|NOT_FOUND");
@@ -671,7 +710,9 @@ void setup() {
 
   sdReady = SD.begin(SD_CS_PIN, SPI);
   Serial.println(sdReady ? F("microSD ready.") : F("WARNING: microSD initialisation failed."));
-  if (sdReady) restoreInterruptedFiles();
+  if (sdReady && !restoreInterruptedFiles()) {
+    Serial.println(F("Could not restore all daily CSV backups."));
+  }
 
   rfid.PCD_Init();
   delay(4);

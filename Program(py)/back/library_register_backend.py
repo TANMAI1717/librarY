@@ -8,9 +8,9 @@ no GUI code; the existing CustomTkinter UI can continue importing its API.
 from __future__ import annotations
 
 import csv
+import io
 import re
 import time
-import zipfile
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -422,11 +422,21 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
 
 
 def workbook_is_readable(xlsx_path: Path) -> bool:
-    """Quick check that an existing workbook is a complete Excel file."""
+    """Check that Excel data can be read without comparing it to the source."""
     try:
-        with zipfile.ZipFile(xlsx_path) as archive:
-            return "xl/workbook.xml" in archive.namelist()
-    except (OSError, zipfile.BadZipFile):
+        workbook = load_workbook(xlsx_path, read_only=True, data_only=True)
+        try:
+            if not workbook.worksheets:
+                return False
+            # Read-only loading defers parsing the worksheet rows.
+            for sheet in workbook.worksheets:
+                sheet.reset_dimensions()
+                for _ in sheet.iter_rows(values_only=True):
+                    pass
+            return True
+        finally:
+            workbook.close()
+    except Exception:
         return False
 
 
@@ -1076,10 +1086,10 @@ def validate_daily_csv(data: bytes, filename: str) -> None:
         ) from exc
 
     try:
-        reader = csv.DictReader(text.splitlines())
+        reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
 
         if not reader.fieldnames:
-            raise ValueError("CSV is empty or has no header row.")
+            raise ValueError(f"{filename}: CSV is empty or has no header row.")
 
         header_map = _csv_header_map(reader.fieldnames)
         missing = [
@@ -1093,16 +1103,14 @@ def validate_daily_csv(data: bytes, filename: str) -> None:
                 f"{', '.join(missing)}"
             )
 
-        for line_number, row in enumerate(reader, start=2):
-            identity = (
-                row.get(header_map["roll no/usn no"]) or ""
-            ).strip()
+        for row in reader:
+            location = f"{filename}: CSV line {reader.line_num}"
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"{location} has the wrong number of columns.")
 
-            if not identity:
-                raise ValueError(
-                    f"{filename}: roll no/USN is empty "
-                    f"on CSV line {line_number}."
-                )
+            for field in ("roll no/usn no", "date", "in_time"):
+                if not row[header_map[field]].strip():
+                    raise ValueError(f"{location} has an empty {field} field.")
 
     except csv.Error as exc:
         raise ValueError(
