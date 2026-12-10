@@ -21,6 +21,7 @@ SAMPLE_DIR = Path(__file__).resolve().parent / "sample_visits"
 
 class DevLibraryRegisterApp(gui.LibraryRegisterApp):
     def __init__(self) -> None:
+        gui.VisitsPage.SECTION_ROSTER = SAMPLE_DIR.parent / "sample_student_sections.csv"
         super().__init__()
         self.title("Library register (developer)")
         self.set_status(

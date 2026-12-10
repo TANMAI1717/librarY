@@ -223,6 +223,26 @@ def parse_daily_filename(filename: str) -> date | None:
         return None
 
 
+def load_student_sections(path: Path) -> dict[str, str]:
+    """Read optional desktop roster assignments without touching reader files."""
+    sections: dict[str, str] = {}
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle, strict=True)
+            if not {"usn", "section"}.issubset(reader.fieldnames or []):
+                raise ValueError("The section roster needs usn and section columns.")
+            for row in reader:
+                usn = (row["usn"] or "").strip().casefold()
+                section = (row["section"] or "").strip().upper()
+                if not usn or not section:
+                    continue
+                if sections.setdefault(usn, section) != section:
+                    raise ValueError(f"The section roster has conflicting assignments on line {reader.line_num}.")
+    except FileNotFoundError:
+        pass
+    return sections
+
+
 def safe_csv_rows(
     path: Path,
     skipped: list[dict[str, str]] | None = None,
