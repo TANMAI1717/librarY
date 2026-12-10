@@ -698,7 +698,6 @@ void scanForVisitor() {
     Serial.print(F("Unknown/invalid card. UID="));
     Serial.println(uid);
     finishCardSession();
-    rememberCard(uid);
     return;
   }
 
