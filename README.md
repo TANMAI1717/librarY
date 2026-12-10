@@ -93,6 +93,16 @@ python library_register_gui.py
 >
 > Your choices are saved for next time.
 
+### Student sections
+
+To show sections in **Visits**, create `student_sections.csv` beside the
+`raw_csv_files` folder in `LibraryRegisterData`. Use the columns `usn,section`,
+with one assignment per student USN. Visits display the current roster
+assignment, including when viewing earlier dates.
+
+To try the layout with synthetic data, run `python library_register_guiDEV.py`
+from `Program(py)/ui` and open **Visits → History**.
+
 ## Desk reader
 
 The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_registrar_code.cpp).

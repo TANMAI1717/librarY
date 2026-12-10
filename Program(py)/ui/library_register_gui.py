@@ -11,6 +11,8 @@ but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 See the LICENSE file for details.
 """
+from __future__ import annotations
+
 
 """CustomTkinter frontend for the Library Register application.
 
@@ -22,7 +24,6 @@ Animations follow the system's "Animation effects" setting unless Settings
 says otherwise. Settings are kept per user on this computer.
 """
 
-from __future__ import annotations
 
 import csv
 import json
@@ -51,6 +52,7 @@ from customtkinter.windows.widgets.scaling import CTkScalingBaseClass
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "back"))
 
 from library_register_backend import (
+    BASE_DIR,
     DEVICE_NAME,
     EXCEL_DIR,
     EXPECTED_PONG,
@@ -59,6 +61,7 @@ from library_register_backend import (
     DeviceProtocol,
     build_statistics_report,
     convert_all_daily_csvs,
+    load_student_sections,
     normalise_type,
     parse_daily_filename,
     safe_csv_rows,
@@ -3212,15 +3215,19 @@ class VisitsTable(ctk.CTkFrame):
         self._redraw()
 
     def _layout(self, width: int) -> list[tuple[int, int, str]]:
-        """Each column's left edge, width and anchor; the first column takes the room left over."""
+        """Give Name the spare room, and keep all columns visible in narrow windows."""
         scale = ctk.ScalingTracker.get_widget_scaling(self)
-        pad = round(10 * scale)
+        pad = min(round(10 * scale), width // 4)
+        available = width - 2 * pad
         fixed = sum(round(w * scale) for _c, _h, w, _a in self.columns if w)
-        x, spans = pad, []
+        name_width = max(round(110 * scale), available - fixed)
+        desired = fixed + name_width
+        fit = min(1.0, available / desired)
+        offset, spans = 0, []
         for _column, _heading, w, anchor in self.columns:
-            span = round(w * scale) if w else max(round(110 * scale), width - fixed - 2 * pad)
-            spans.append((x, span, anchor))
-            x += span
+            left = round(offset * fit)
+            offset += round(w * scale) if w else name_width
+            spans.append((pad + left, round(offset * fit) - left, anchor))
         return spans
 
     def _fit(self, text: str, width: int, font: tkinter.font.Font) -> str:
@@ -3365,11 +3372,13 @@ class VisitsTable(ctk.CTkFrame):
 class VisitsPage(ctk.CTkFrame):
     """Visits synced from the reader: today's, or any earlier day's."""
 
+    SECTION_ROSTER = BASE_DIR / "student_sections.csv"
     COLUMNS = (  # id, heading, width (the name takes the rest), anchor
         ("name", "Name", 0, "w"),
         ("usn", "USN / roll no", 116, "w"),
-        ("department", "Department", 118, "w"),
-        ("type", "Type", 104, "w"),
+        ("department", "Department", 102, "w"),
+        ("section", "Section", 68, "center"),
+        ("type", "Type", 100, "w"),
         ("in", "In", 56, "center"),
         ("out", "Out", 84, "center"),
     )
@@ -3419,7 +3428,7 @@ class VisitsPage(ctk.CTkFrame):
         self.tabs.grid(row=0, column=0, sticky="w")
 
         self.nav = ctk.CTkFrame(bar, fg_color="transparent")
-        self.nav.grid(row=0, column=1, padx=12)
+        self.nav.grid(row=0, column=1, padx=8)
         self.earlier = arrow_button(self.nav, f, "chevron_left", "<", lambda: self._move(-1))
         self.earlier.grid(row=0, column=0)
         self.day_button = ctk.CTkButton(
@@ -3442,7 +3451,7 @@ class VisitsPage(ctk.CTkFrame):
         self.search = ctk.CTkEntry(
             bar,
             font=f.body,
-            width=190,
+            width=150,
             height=26,
             corner_radius=CONTROL_CORNER,
             border_width=1,
@@ -3566,6 +3575,15 @@ class VisitsPage(ctk.CTkFrame):
             )
             return
 
+        try:
+            sections = load_student_sections(self.SECTION_ROSTER)
+        except (OSError, UnicodeError, ValueError, csv.Error) as exc:
+            self.app.set_status(f"Could not read section roster: {exc}", level="warning")
+            sections = {}
+
+        for row in rows:
+            student = normalise_type(row["visitor_type"]) == "ST"
+            row["section"] = sections.get(row["roll no/usn no"].strip().casefold(), "") if student else ""
         rows.sort(key=lambda row: row["in_time"], reverse=True)
         words = self.search.get().strip().lower().split()
         shown = [
@@ -3611,6 +3629,7 @@ class VisitsPage(ctk.CTkFrame):
                 row["name"],
                 row["roll no/usn no"],
                 row["department"],
+                row["section"],
                 VISITOR_TYPES.get(normalise_type(row["visitor_type"]), row["visitor_type"]),
                 _short_time(row["in_time"]),
                 _short_time(row["out_time"]) or still_in,
