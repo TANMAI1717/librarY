@@ -19,7 +19,11 @@ them into Excel files and reports.
 
 <br>
 
-<img src="Documents/preview-sync.jpg" alt="Library Register desktop app on the Sync Visits screen" width="760">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Documents/preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="Documents/preview-light.png">
+  <img src="Documents/preview-light.png" alt="Library Register desktop app on the Sync Visits screen" width="760">
+</picture>
 
 </div>
 
