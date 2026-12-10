@@ -19,10 +19,7 @@ them into Excel files and reports.
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="Documents/preview-dark.png">
-  <img alt="The Library Register app on its Sync visits step" src="Documents/preview-light.png" width="760">
-</picture>
+<img src="Documents/preview-sync.jpg" alt="Library Register desktop app on the Sync Visits screen" width="760">
 
 </div>
 
