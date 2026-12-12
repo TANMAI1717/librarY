@@ -29,6 +29,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import serial
 from openpyxl import Workbook, load_workbook
@@ -344,8 +345,103 @@ def style_grid(cell, *, bold=False, fill=None, horizontal="center"):
 
 
 # ---------------------------------------------------------------------------
-# Daily CSV -> Excel conversion
+# Class attendance export
 # ---------------------------------------------------------------------------
+
+def class_export_rows(path: Path, roster: Path) -> list[dict[str, str]]:
+    """Read the current source files and reject malformed rows before sharing."""
+    skipped = []
+    rows = safe_csv_rows(path, skipped)
+    if skipped:
+        raise ValueError("Incomplete visit data. Check the daily CSV and sync again.")
+    sections = load_student_sections(roster)
+    for row in rows:
+        row["section"] = (sections.get(row["roll no/usn no"].casefold(), "")
+                          if normalise_type(row["visitor_type"]) == "ST" else "")
+    return sorted(rows, key=lambda row: row["in_time"], reverse=True)
+
+
+def student_class(row: dict[str, str]) -> tuple[str, str, str] | None:
+    """Use the same roster-enriched rows as Visits. Never group blank sections."""
+    if normalise_type(row["visitor_type"]) != "ST":
+        return None
+    department, year, section = (row[key].strip().upper() for key in ("department", "year", "section"))
+    if department and year and section:
+        return department, year, section
+    return None
+
+
+def class_arrivals(rows, day: date, group: tuple[str, str, str], start: str, end: str):
+    """First arrival per USN in [start, end), plus incomplete class data in that window."""
+    clock = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+    if not clock.fullmatch(start) or (end != "24:00" and not clock.fullmatch(end)):
+        raise ValueError("Use 24-hour times in HH:MM format.")
+    if start >= end:
+        raise ValueError("Choose an end time after the start time.")
+    first = {}
+    assignments = defaultdict(set)
+    missing = set()
+    for row in rows:
+        if normalise_type(row["visitor_type"]) != "ST":
+            continue
+        if row["date"] != day.isoformat():
+            raise ValueError("Visit dates do not match this day. Check the synced file.")
+        arrival = row["in_time"]
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?", arrival):
+            raise ValueError("Invalid arrival time. Check the synced file.")
+        if not start <= arrival[:5] < end:
+            continue
+        key = row["roll no/usn no"].strip().casefold()
+        assigned = student_class(row)
+        if assigned is None:
+            missing.add(key)
+            continue
+        assignments[key].add(assigned)
+        if group in assignments[key] and len(assignments[key]) > 1:
+            raise ValueError("Conflicting classes for one USN. Check the visit file.")
+        if assigned == group and (key not in first or arrival < first[key]["in_time"]):
+            first[key] = row
+    return sorted(first.values(), key=lambda row: row["in_time"]), len(missing)
+
+
+def save_class_attendance(path: Path, rows, day: date, group, start: str, end: str) -> None:
+    """Build a fresh workbook containing only the selected class."""
+    students, missing = class_arrivals(rows, day, group, start, end)
+    department, year, section = group
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Class attendance"
+    for line in (
+        f"{department}   /   Year {year}   /   Section {section}",
+        f"{day:%d %b %Y}    •    Arrivals from {start} until before {end}",
+        f"Unique students: {len(students)}    •    First arrival per student",
+    ):
+        append_text_row(sheet, [line])
+        sheet.merge_cells(start_row=sheet.max_row, end_row=sheet.max_row, start_column=1, end_column=3)
+        cell = sheet.cell(sheet.max_row, 1)
+        style_header(cell, fill="234566", size=12 if cell.row == 1 else 10)
+        sheet.row_dimensions[cell.row].height = 24
+    if missing:
+        sheet.append(["Incomplete class data excluded. Verify the section roster."])
+        sheet.merge_cells("A4:C4")
+        style_header(sheet["A4"], fill="894A12")
+    sheet.append(["USN / roll no", "Name", "First arrival"])
+    header = sheet.max_row
+    for cell, width in zip(sheet[header], (24, 36, 20)):
+        style_header(cell)
+        sheet.column_dimensions[cell.column_letter].width = width
+    sheet.freeze_panes = f"A{header + 1}"
+    for row in students:
+        append_text_row(sheet, [row["roll no/usn no"], row["name"], row["in_time"]])
+        for cell in sheet[sheet.max_row]:
+            cell.data_type = "s"  # Excel error literals such as #N/A are still visitor text.
+            style_grid(cell, horizontal="left" if cell.column == 2 else "center")
+    sheet.auto_filter.ref = f"A{header}:C{sheet.max_row}"
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temporary = Path(folder) / "attendance.xlsx"
+        book.save(temporary)
+        temporary.replace(path)
+
 
 def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
     rows = safe_csv_rows(csv_path, skipped=[])
