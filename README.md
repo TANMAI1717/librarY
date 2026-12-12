@@ -15,7 +15,8 @@ them into Excel files and reports.
 [Get started](#get-started) •
 [Downloads](#downloads) •
 [Desk reader](#desk-reader) •
-[Project layout](#project-layout)
+[Project layout](#project-layout) •
+[Authors](#authors)
 
 <br>
 
@@ -163,15 +164,24 @@ esp32_codes_1/                Desk reader firmware
 Documents/                    Screenshots
 ```
 
-# Authors
+## Authors
 
-<a href="https://github.com/lyashwith">
-  <img src="https://avatars.githubusercontent.com/u/313887780?s=100" alt="Yashwith L." width="70">
-</a>
-
-<a href="https://github.com/vaibuworks">
-  <img src="https://github.com/vaibuworks.png?size=100" alt="Vaibhav H. Poojari" width="70">
-</a>
+<table align="center">
+  <tr>
+    <td align="center" width="180">
+      <a href="https://github.com/lyashwith">
+        <img src="Documents/authors/lyashwith.svg" width="88" height="88" alt="@lyashwith"><br>
+        <strong>@lyashwith</strong>
+      </a>
+    </td>
+    <td align="center" width="180">
+      <a href="https://github.com/vaibuworks">
+        <img src="Documents/authors/vaibuworks.svg" width="88" height="88" alt="@vaibuworks"><br>
+        <strong>@vaibuworks</strong>
+      </a>
+    </td>
+  </tr>
+</table>
 
 # License
 
