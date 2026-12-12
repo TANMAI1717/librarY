@@ -1956,6 +1956,41 @@ def _repaint_now(widget: tk.Misc, area: tuple[int, int, int, int] | None = None)
     widget.update_idletasks()
 
 
+def _retain_page_on_x11(app: tk.Tk) -> None:
+    """Let X11 keep covered panels drawn when a sheet obscures the main window."""
+    if app.tk.call("tk", "windowingsystem") != "x11":
+        return
+    import ctypes
+
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        composite = ctypes.CDLL("libXcomposite.so.1")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        redirect = composite.XCompositeRedirectSubwindows
+        query = composite.XCompositeQueryVersion
+    except (OSError, AttributeError):
+        return
+
+    # Automatic redirection lasts for this connection. Without it, unmapping
+    # the overlay can expose empty widget backgrounds for a frame.
+    window = app.winfo_id()
+    display = ctypes.c_void_p(x11.XOpenDisplay(app.winfo_screen().encode()))
+    if not display:
+        return
+    major, minor = ctypes.c_int(), ctypes.c_int()
+    if not query(display, ctypes.byref(major), ctypes.byref(minor)):
+        x11.XCloseDisplay(display)
+        return
+    redirect(display, ctypes.c_ulong(window), 0)  # CompositeRedirectAutomatic
+    x11.XSync(display, 0)
+
+    def close(event: tk.Event) -> None:
+        if event.widget is app:
+            x11.XCloseDisplay(display)
+
+    app.bind("<Destroy>", close, add="+")
+
+
 class Sheet:
     """A modal sheet that opens from the control that opened it.
 
@@ -3903,6 +3938,7 @@ class LibraryRegisterApp(ctk.CTk):
             level="info",
         )
         self._launch_pump()
+        _retain_page_on_x11(self)
         self._prepare_report_sheet(early=True)
         self._launch_pump()
         self._prepare_settings_sheet(early=True)
