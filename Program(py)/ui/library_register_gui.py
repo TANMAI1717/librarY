@@ -3378,25 +3378,20 @@ class VisitsTable(ctk.CTkFrame):
 class ClassExportSheet:
     """Export arrivals from the whole selected day, independent of the search box."""
 
-    def __init__(self, app, anchor, day, rows, source, roster) -> None:
-        self.source, self.roster = source, roster
-        self.app, self.day, self.rows = app, day, rows
-        groups = sorted({group for row in rows if (group := student_class(row))})
-        self.choices = {f"{d}   /   Year {y}   /   Section {s}": (d, y, s) for d, y, s in groups}
-        self.sheet = Sheet(app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.save)
-        body = self.sheet.content
+    def __init__(self, app: LibraryRegisterApp) -> None:
+        self.app = app
+        self.sheet: Sheet | None = None
+        self.content = body = Sheet.make_content(app)
         f = app.fonts
-        Text(body, text=f"Class attendance   ·   {day:%d %b %Y}", font=f.headline).grid(
-            row=0, column=0, padx=20, pady=(16, 0), sticky="w"
-        )
+        self.title = Text(body, text="Class attendance", font=f.headline)
+        self.title.grid(row=0, column=0, padx=20, pady=(16, 0), sticky="w")
         Text(body, text="Counts first arrivals in the time range. End time is excluded.",
              font=f.footnote, text_color=TOKENS["secondary"]).grid(row=1, column=0, padx=20, sticky="w")
         self.menu = ctk.CTkOptionMenu(
-            body, values=list(self.choices) or ["No classes available"], dynamic_resizing=False,
+            body, values=["Choose a class"], dynamic_resizing=False,
             font=f.body, dropdown_font=f.body, text_color=TOKENS["label"], fg_color=TOKENS["sheet_field"],
             button_color=TOKENS["accent"], command=self.preview,
         )
-        self.menu.set("Choose a class" if groups else "No classes available")
         self.menu.grid(row=2, column=0, padx=20, pady=(6, 10), sticky="ew")
         times = ctk.CTkFrame(body, fg_color="transparent")
         times.grid(row=3, column=0, padx=20, sticky="ew")
@@ -3413,20 +3408,33 @@ class ClassExportSheet:
         self.message.grid(row=4, column=0, padx=20, pady=6, sticky="ew")
         buttons = ctk.CTkFrame(body, fg_color="transparent")
         buttons.grid(row=5, column=0, padx=20, pady=(0, 18), sticky="e")
-        push_button(buttons, f, "Cancel", self.cancel, width=90).grid(row=0, column=0, padx=10)
+        self.cancel_button = push_button(buttons, f, "Cancel", self.cancel, width=90)
+        self.cancel_button.grid(row=0, column=0, padx=10)
         self.submit = push_button(buttons, f, "Save Excel…", self.save, default=True)
         self.submit.grid(row=0, column=1)
+
+    def open(self, anchor, day, rows, source, roster) -> None:
+        # Prepare only the controls ahead of time. Always use the freshly checked day and roster.
+        self.source, self.roster = source, roster
+        self.day, self.rows = day, rows
+        self.title.configure(text=f"Class attendance   ·   {day:%d %b %Y}")
+        groups = sorted({group for row in rows if (group := student_class(row))})
+        self.choices = {f"{d}   /   Year {y}   /   Section {s}": (d, y, s) for d, y, s in groups}
+        self.menu.configure(values=list(self.choices) or ["No classes available"],
+                            state="normal" if groups else "disabled")
+        self.menu.set("Choose a class" if groups else "No classes available")
         self.traces = [(var, var.trace_add("write", self.preview)) for var in (self.start, self.end)]
-        if not groups:
-            self.menu.configure(state="disabled")
         self.preview()
+        self.sheet = Sheet(self.app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.save, content=self.content)
         self.sheet.present(focus=self.menu)
 
     def cancel(self) -> None:
-        if not self.sheet.closing:
+        if self.sheet is not None and not self.sheet.closing:
             for var, trace in self.traces:
                 var.trace_remove("write", trace)
-            self.sheet.dismiss(then=lambda: setattr(self.app, "class_sheet", None))
+            for button in (self.cancel_button, self.submit):
+                button._on_leave()
+            self.sheet.dismiss(then=self.app._on_class_sheet_closed)
 
     def preview(self, *_args):
         self.submit.configure(state="disabled")
@@ -3451,7 +3459,7 @@ class ClassExportSheet:
         return group, start, end
 
     def save(self) -> None:
-        if self.sheet.closing or not (selection := self.preview()):
+        if self.sheet is None or self.sheet.closing or not (selection := self.preview()):
             return
         group, start, end = selection
         label = re.sub(r"[^a-zA-Z0-9_-]", "_", "_".join(group))
@@ -3649,7 +3657,11 @@ class VisitsPage(ctk.CTkFrame):
             app.set_status("Visits or sections changed. Check the updated list and click Export class again.",
                            level="warning")
             return
-        app.class_sheet = ClassExportSheet(app, self.export, self.export_day, rows, source, self.SECTION_ROSTER)
+        app._finish_page_change()
+        self.export._on_leave()
+        app.class_sheet = app._next_class_sheet or ClassExportSheet(app)
+        app._next_class_sheet = None
+        app.class_sheet.open(self.export, self.export_day, rows, source, self.SECTION_ROSTER)
 
     def _choose_day(self) -> None:
         """Pick the day to show from a calendar."""
@@ -3857,6 +3869,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.current_step = 1
         self.is_busy = False
         self.class_sheet: ClassExportSheet | None = None
+        self._next_class_sheet: ClassExportSheet | None = None
         self.report_sheet: ReportSheet | None = None
         self._next_report_sheet: ReportSheet | None = None
         self.settings_sheet: SettingsSheet | None = None
@@ -4453,6 +4466,20 @@ class LibraryRegisterApp(ctk.CTk):
             return
         self.visits.refresh()
         self.show_page(self.VISITS)
+        self.after(400, self._prepare_class_sheet)
+
+    def _on_class_sheet_closed(self) -> None:
+        self.class_sheet = None
+        self.after(400, self._prepare_class_sheet)
+
+    def _prepare_class_sheet(self) -> None:
+        if self.current_step != self.VISITS or self.class_sheet or self._next_class_sheet:
+            return
+        if Spring.animating():
+            self.after(250, self._prepare_class_sheet)
+            return
+        self._next_class_sheet = ClassExportSheet(self)
+        self._prime_sheet(self._next_class_sheet.content)
 
     # ------------------------------------------------------------------
     # Serial & Backend Operations (Background Threaded)
@@ -4924,10 +4951,14 @@ class LibraryRegisterApp(ctk.CTk):
             self.after(250, self._prepare_settings_sheet)
             return
         sheet = self._next_settings_sheet = SettingsSheet(self, self.apply_settings, self._on_settings_sheet_closed)
+        self._prime_sheet(sheet.content)
+
+    def _prime_sheet(self, content: ctk.CTkFrame) -> None:
+        """Lay out the controls offscreen before the button starts the reveal."""
         width = round(Sheet.WIDTH * ctk.ScalingTracker.get_widget_scaling(self))
-        tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
+        tk.Place.place_configure(content, x=-4 * width, y=0, width=width)
         self.update_idletasks()
-        tk.Place.place_forget(sheet.content)
+        tk.Place.place_forget(content)
 
     def open_day_sheet(
         self, days: list[date], chosen: date | None, anchor: tk.Misc, on_pick: Callable[[date], None]
