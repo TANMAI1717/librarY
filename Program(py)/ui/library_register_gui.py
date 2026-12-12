@@ -36,6 +36,8 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
+from tkinter import filedialog
+from openpyxl.utils.exceptions import IllegalCharacterError
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -60,6 +62,10 @@ from library_register_backend import (
     RECORD_DIR,
     DeviceProtocol,
     build_statistics_report,
+    class_arrivals,
+    class_export_rows,
+    save_class_attendance,
+    student_class,
     convert_all_daily_csvs,
     load_student_sections,
     normalise_type,
@@ -3369,6 +3375,107 @@ class VisitsTable(ctk.CTkFrame):
         self.canvas.itemconfigure(f"r{index}", fill=colour)
 
 
+class ClassExportSheet:
+    """Export arrivals from the whole selected day, independent of the search box."""
+
+    def __init__(self, app, anchor, day, rows, source, roster) -> None:
+        self.source, self.roster = source, roster
+        self.app, self.day, self.rows = app, day, rows
+        groups = sorted({group for row in rows if (group := student_class(row))})
+        self.choices = {f"{d}   /   Year {y}   /   Section {s}": (d, y, s) for d, y, s in groups}
+        self.sheet = Sheet(app, anchor=anchor, on_cancel=self.cancel, on_confirm=self.save)
+        body = self.sheet.content
+        f = app.fonts
+        Text(body, text=f"Class attendance   ·   {day:%d %b %Y}", font=f.headline).grid(
+            row=0, column=0, padx=20, pady=(16, 0), sticky="w"
+        )
+        Text(body, text="Counts first arrivals in the time range. End time is excluded.",
+             font=f.footnote, text_color=TOKENS["secondary"]).grid(row=1, column=0, padx=20, sticky="w")
+        self.menu = ctk.CTkOptionMenu(
+            body, values=list(self.choices) or ["No classes available"], dynamic_resizing=False,
+            font=f.body, dropdown_font=f.body, text_color=TOKENS["label"], fg_color=TOKENS["sheet_field"],
+            button_color=TOKENS["accent"], command=self.preview,
+        )
+        self.menu.set("Choose a class" if groups else "No classes available")
+        self.menu.grid(row=2, column=0, padx=20, pady=(6, 10), sticky="ew")
+        times = ctk.CTkFrame(body, fg_color="transparent")
+        times.grid(row=3, column=0, padx=20, sticky="ew")
+        times.columnconfigure((1, 3), weight=1)
+        self.start = tk.StringVar(master=body, value="11:00")
+        self.end = tk.StringVar(master=body, value="12:00")
+        for col, label, value in ((0, "From", self.start), (2, "To", self.end)):
+            Text(times, text=label, font=f.body).grid(row=0, column=col, padx=(0, 8))
+            entry = ctk.CTkEntry(times, textvariable=value, font=f.body, width=100, height=28,
+                                 fg_color=TOKENS["sheet_field"], border_color=TOKENS["field_border"],
+                                 border_width=1, text_color=TOKENS["label"])
+            entry.grid(row=0, column=col + 1, sticky="ew", padx=(0, 20 if col == 0 else 0))
+        self.message = Text(body, font=f.body, height=52, wraplength=395, anchor="w", justify="left")
+        self.message.grid(row=4, column=0, padx=20, pady=6, sticky="ew")
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=5, column=0, padx=20, pady=(0, 18), sticky="e")
+        push_button(buttons, f, "Cancel", self.cancel, width=90).grid(row=0, column=0, padx=10)
+        self.submit = push_button(buttons, f, "Save Excel…", self.save, default=True)
+        self.submit.grid(row=0, column=1)
+        self.traces = [(var, var.trace_add("write", self.preview)) for var in (self.start, self.end)]
+        if not groups:
+            self.menu.configure(state="disabled")
+        self.preview()
+        self.sheet.present(focus=self.menu)
+
+    def cancel(self) -> None:
+        if not self.sheet.closing:
+            for var, trace in self.traces:
+                var.trace_remove("write", trace)
+            self.sheet.dismiss(then=lambda: setattr(self.app, "class_sheet", None))
+
+    def preview(self, *_args):
+        self.submit.configure(state="disabled")
+        group = self.choices.get(self.menu.get())
+        if not group:
+            note = ("Uses all visits on this date and the current section roster."
+                    if self.choices else "No students with a class on this day. Check student_sections.csv "
+                    "in LibraryRegisterData, then reopen Visits.")
+            self.message.configure(text=note, text_color=TOKENS["secondary"])
+            return
+        start, end = self.start.get().strip(), self.end.get().strip()
+        try:
+            students, missing = class_arrivals(self.rows, self.day, group, start, end)
+        except ValueError as exc:
+            self.message.configure(text=str(exc), text_color=TOKENS["red"])
+            return
+        note = f"{len(students)} unique student{'s' if len(students) != 1 else ''}"
+        if missing:
+            note += f"\n{missing} missing class details in this window. Check the roster."
+        self.message.configure(text=note, text_color=TOKENS["label"])
+        self.submit.configure(state="normal")
+        return group, start, end
+
+    def save(self) -> None:
+        if self.sheet.closing or not (selection := self.preview()):
+            return
+        group, start, end = selection
+        label = re.sub(r"[^a-zA-Z0-9_-]", "_", "_".join(group))
+        filename = f"Attendance_{label}_{self.day}_{start.replace(':', '')}-{end.replace(':', '')}.xlsx"
+        target = filedialog.asksaveasfilename(parent=self.app, title="Save class attendance",
+                                            initialdir=str(RECORD_DIR), initialfile=filename,
+                                            defaultextension=".xlsx", filetypes=[("Excel workbook", "*.xlsx")])
+        if not target:
+            return
+        path = Path(target)
+        if path.suffix.lower() != ".xlsx" or path.parent.resolve() in (RAW_DIR.resolve(), EXCEL_DIR.resolve()):
+            self.message.configure(text="Save an .xlsx file outside the daily data folders.", text_color=TOKENS["red"])
+            return
+        try:
+            if class_export_rows(self.source, self.roster) != self.rows:
+                raise ValueError("Visits or sections changed. Cancel and reopen Export class.")
+            save_class_attendance(path, self.rows, self.day, group, start, end)
+        except (OSError, ValueError, csv.Error, IllegalCharacterError) as exc:
+            self.message.configure(text=f"Could not save attendance. {exc}", text_color=TOKENS["red"])
+            return
+        self.cancel()
+        self.app.set_status(f"Saved class attendance to {path}", level="success")
+
+
 class VisitsPage(ctk.CTkFrame):
     """Visits synced from the reader: today's, or any earlier day's."""
 
@@ -3467,8 +3574,16 @@ class VisitsPage(ctk.CTkFrame):
         self.search._entry.configure(takefocus=lambda _name: 1 if FocusRing.in_view(self.search) else 0)
         self._searched = ""
 
-        self.summary = Text(self, text="", font=f.callout, text_color=TOKENS["secondary"], anchor="w")
-        self.summary.grid(row=2, column=0, padx=4, pady=(12, 6), sticky="w")
+        info = ctk.CTkFrame(self, fg_color="transparent")
+        info.grid(row=2, column=0, padx=4, pady=(12, 6), sticky="ew")
+        info.grid_columnconfigure(0, weight=1)
+        self.summary = Text(info, text="", font=f.callout, text_color=TOKENS["secondary"], anchor="w",
+                            justify="left", height=36)
+        self.summary.grid(row=0, column=0, sticky="ew")
+        self.summary.bind("<Configure>", lambda e: self.summary.configure(
+            wraplength=max(1, int(e.width / ctk.ScalingTracker.get_widget_scaling(self)))))
+        self.export = push_button(info, f, "Export class…", self._export_class, width=124)
+        self.export.grid(row=0, column=1, padx=(8, 0))
 
         self.table_box = Box(self)
         self.table_box.grid(row=3, column=0, pady=(0, 16), sticky="nsew")
@@ -3517,6 +3632,25 @@ class VisitsPage(ctk.CTkFrame):
             self._searched = self.search.get()
             self.show()
 
+    def _export_class(self) -> None:
+        app = self.app
+        if app.is_busy or app.class_sheet or app.report_sheet or app.settings_sheet or app.day_sheet:
+            return
+        if not self.export_rows:
+            return
+        source = self.days[self.export_day]
+        try:
+            rows = class_export_rows(source, self.SECTION_ROSTER)
+        except (OSError, ValueError, csv.Error) as exc:
+            app.set_status(f"Cannot export class attendance. {exc}", level="warning")
+            return
+        if rows != self.export_rows:
+            self.show()
+            app.set_status("Visits or sections changed. Check the updated list and click Export class again.",
+                           level="warning")
+            return
+        app.class_sheet = ClassExportSheet(app, self.export, self.export_day, rows, source, self.SECTION_ROSTER)
+
     def _choose_day(self) -> None:
         """Pick the day to show from a calendar."""
         self.app.open_day_sheet(list(self.days), self.day, self.day_button, self._show_day)
@@ -3540,6 +3674,8 @@ class VisitsPage(ctk.CTkFrame):
         day = date.today() if today else self.day
         self._show_nav(today)
         self.table.set_rows([])
+        self.export_rows = []
+        self.export.grid_remove()
         self.summary.configure(text="")
 
         if not self.days:
@@ -3585,6 +3721,9 @@ class VisitsPage(ctk.CTkFrame):
             student = normalise_type(row["visitor_type"]) == "ST"
             row["section"] = sections.get(row["roll no/usn no"].strip().casefold(), "") if student else ""
         rows.sort(key=lambda row: row["in_time"], reverse=True)
+        if rows:
+            self.export_day, self.export_rows = day, rows
+            self.export.grid()
         words = self.search.get().strip().lower().split()
         shown = [
             row for row in rows
@@ -3717,6 +3856,7 @@ class LibraryRegisterApp(ctk.CTk):
         self.last_synced: datetime | None = None  # when this session last synced
         self.current_step = 1
         self.is_busy = False
+        self.class_sheet: ClassExportSheet | None = None
         self.report_sheet: ReportSheet | None = None
         self._next_report_sheet: ReportSheet | None = None
         self.settings_sheet: SettingsSheet | None = None
@@ -4696,7 +4836,7 @@ class LibraryRegisterApp(ctk.CTk):
             self.set_status("The Excel files weren't made.", level="error")
 
     def open_report_popup(self) -> None:
-        if self.is_busy or self.report_sheet or self.settings_sheet or self.day_sheet:
+        if self.is_busy or self.class_sheet or self.report_sheet or self.settings_sheet or self.day_sheet:
             return
         dates = self._saved_visit_dates()
         if not dates:
@@ -4728,7 +4868,7 @@ class LibraryRegisterApp(ctk.CTk):
         tk.Place.place_forget(sheet.content)
 
     def open_settings(self) -> None:
-        if self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
+        if self.class_sheet or self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
             return
         self._finish_page_change()
         self.settings_item.rest()
@@ -4792,7 +4932,7 @@ class LibraryRegisterApp(ctk.CTk):
     def open_day_sheet(
         self, days: list[date], chosen: date | None, anchor: tk.Misc, on_pick: Callable[[date], None]
     ) -> None:
-        if self.day_sheet or self.settings_sheet or self.report_sheet or self._launch is not None:
+        if self.class_sheet or self.day_sheet or self.settings_sheet or self.report_sheet or self._launch is not None:
             return
         self._finish_page_change()
         sheet = self._next_day_sheet or DaySheet(self, lambda day: None, self._on_day_sheet_closed)
