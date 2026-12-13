@@ -41,7 +41,7 @@
  *   WRITE|USN|Name|Department|Year|VisitorType
  * Example:
  *   WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
- * Hold the card near the reader while issuing WRITE.
+ * Send WRITE first, then present the sticker when prompted.
  *
  * Bluetooth protocol (matches Python backend):
  *   PING\n -> PONG|LibraryRegister-ESP32|1\n
@@ -110,11 +110,16 @@ static constexpr byte CARD_PAGE_COUNT = sizeof(VisitorCard) / CARD_PAGE_SIZE;   
 static constexpr byte CARD_READ_SIZE = 16;   // one READ returns 4 pages
 static_assert(sizeof(VisitorCard) % CARD_READ_SIZE == 0, "record must be whole 16-byte reads");
 
+// Store binary UIDs so a busy class change needs no heap allocation.
+// Never evict a card that is still within its cooldown.
 struct RecentCard {
-  String uid;
   uint32_t seenAt;
+  byte size;
+  byte uid[sizeof(rfid.uid.uidByte)];
 };
-RecentCard recentCards[20];
+static constexpr size_t COOLDOWN_SLOTS = 256;
+RecentCard recentCards[COOLDOWN_SLOTS] = {};
+size_t recentStart = 0;
 size_t recentCount = 0;
 
 // ------------------------------- Utilities --------------------------------
@@ -148,33 +153,33 @@ String cardUidString() {
   return value;
 }
 
-bool isCooldown(const String &uid) {
+bool canLogCard() {
   const uint32_t now = millis();
+  // Only successful saves are appended, so expired entries form a prefix.
+  while (recentCount && (uint32_t)(now - recentCards[recentStart].seenAt) >= CARD_COOLDOWN_MS) {
+    recentStart = (recentStart + 1) % COOLDOWN_SLOTS;
+    --recentCount;
+  }
+  if (!rfid.uid.size || rfid.uid.size > sizeof(rfid.uid.uidByte)) return false;
   for (size_t i = 0; i < recentCount; ++i) {
-    if (recentCards[i].uid == uid && (uint32_t)(now - recentCards[i].seenAt) < CARD_COOLDOWN_MS) {
-      return true;
+    const RecentCard &card = recentCards[(recentStart + i) % COOLDOWN_SLOTS];
+    if (card.size == rfid.uid.size && memcmp(card.uid, rfid.uid.uidByte, card.size) == 0) {
+      return false;
     }
   }
-  return false;
+  if (recentCount == COOLDOWN_SLOTS) {
+    Serial.println(F("Reader busy. Visit not saved. Please tap again shortly."));
+    return false;
+  }
+  return true;
 }
 
-void rememberCard(const String &uid) {
-  const uint32_t now = millis();
-  for (size_t i = 0; i < recentCount; ++i) {
-    if (recentCards[i].uid == uid) {
-      recentCards[i].seenAt = now;
-      return;
-    }
-  }
-  if (recentCount < 20) {
-    recentCards[recentCount++] = {uid, now};
-  } else {
-    size_t oldest = 0;
-    for (size_t i = 1; i < 20; ++i) {
-      if ((uint32_t)(now - recentCards[i].seenAt) > (uint32_t)(now - recentCards[oldest].seenAt)) oldest = i;
-    }
-    recentCards[oldest] = {uid, now};
-  }
+void rememberCard() {
+  RecentCard &card = recentCards[(recentStart + recentCount) % COOLDOWN_SLOTS];
+  card.seenAt = millis();
+  card.size = rfid.uid.size;
+  memcpy(card.uid, rfid.uid.uidByte, card.size);
+  ++recentCount;
 }
 
 String csvEscape(const String &input) {
@@ -211,10 +216,12 @@ int parseCsvLine(const String &line, String fields[], int maxFields) {
 
 bool safeField(const String &s, size_t maxLen) {
   if (s.length() == 0 || s.length() > maxLen) return false;
+  bool hasContent = false;
   for (size_t i = 0; i < s.length(); ++i) {
     if (s[i] == '\n' || s[i] == '\r' || s[i] == '|') return false;
+    if (!isspace(static_cast<unsigned char>(s[i]))) hasContent = true;
   }
-  return true;
+  return hasContent;
 }
 
 // ------------------------------ NFC access --------------------------------
@@ -686,8 +693,7 @@ void pollUsbSerial() {
 // ------------------------------- Main loop --------------------------------
 void scanForVisitor() {
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-  String uid = cardUidString();
-  if (isCooldown(uid)) {
+  if (!canLogCard()) {
     finishCardSession();
     return;
   }
@@ -696,7 +702,7 @@ void scanForVisitor() {
   bool valid = readVisitorCard(visitor);
   if (!valid) {
     Serial.print(F("Unknown/invalid card. UID="));
-    Serial.println(uid);
+    Serial.println(cardUidString());
     finishCardSession();
     return;
   }
@@ -707,7 +713,7 @@ void scanForVisitor() {
   Serial.println(visitor.usn);
   // Start the cooldown only if the visit was saved, so a failed write
   // (e.g. SD error) lets the visitor tap again right away.
-  if (recordVisit(visitor)) rememberCard(uid);
+  if (recordVisit(visitor)) rememberCard();
   finishCardSession();
 }
 

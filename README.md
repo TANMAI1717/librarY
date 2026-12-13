@@ -68,6 +68,7 @@ them into Excel files and reports.
    ```sh
    chmod +x librarY
    ./librarY
+   ```
 
 ### From source
 
@@ -95,6 +96,14 @@ python library_register_gui.py
 >
 > Your choices are saved for next time.
 
+### If sync skips a day
+
+The app accepts appended visits and newly completed checkouts. If the reader
+changes a previously saved visit or sends rows for another date, the app
+keeps the local file and reports the conflict. Compare both copies before
+sharing a report. To download a replacement, first move the saved CSV to a
+safe location outside `raw_csv_files`, then sync again.
+
 ### Student sections
 
 To show sections in **Visits**, create `student_sections.csv` beside the
@@ -107,7 +116,7 @@ from `Program(py)/ui` and open **Visits → History**.
 
 ## Desk reader
 
-The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_registrar_code.cpp).
+The firmware is [`esp32_codes_1/esp32_codes_1.ino`](esp32_codes_1/esp32_codes_1.ino).
 
 | Part | Job |
 | :--- | :--- |
@@ -136,8 +145,8 @@ The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_r
 
 <br>
 
-1. Hold the card on the reader.
-2. Send this over USB serial at 115200 baud:
+1. Open Serial Monitor at 115200 baud and set the line ending to **Newline**.
+2. Send the registration command while the card is away from the reader.
 
    ```text
    WRITE|USN|Name|Department|Year|VisitorType
@@ -149,7 +158,12 @@ The firmware is [`esp32_codes_1/esp32_registrar_code.cpp`](esp32_codes_1/esp32_r
    WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
    ```
 
-The visitor's details are stored on the card itself.
+3. When prompted, hold the writable sticker on the reader within 10 seconds.
+   Wait for `Card registration successful.` This replaces existing sticker data.
+
+The reader starts a 30-second cooldown for each card after a visit is saved.
+It tracks up to 256 active cooldowns. If all slots are in use, wait for one to
+expire and tap again. A busy warning means the visit was not recorded.
 
 </details>
 

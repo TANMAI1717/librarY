@@ -244,6 +244,13 @@ def load_student_sections(path: Path) -> dict[str, str]:
     return sections
 
 
+def _check_single_line(row: dict[str, str], filename: str, line: int) -> None:
+    # The reader never produces multiline fields. A stray quote can otherwise
+    # turn two physical visits into one syntactically valid CSV row.
+    if any("\r" in value or "\n" in value for value in row.values()):
+        raise ValueError(f"{filename}: unexpected line break in CSV row ending at line {line}.")
+
+
 def safe_csv_rows(
     path: Path,
     skipped: list[dict[str, str]] | None = None,
@@ -255,7 +262,7 @@ def safe_csv_rows(
     ``reason``) and the other rows are kept.
     """
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+        reader = csv.DictReader(handle, strict=True)
 
         if not reader.fieldnames:
             return []
@@ -276,17 +283,14 @@ def safe_csv_rows(
                 for field in CSV_FIELDS
             }
 
-            if skipped is not None and (
-                None in raw
-                or any(raw.get(header) is None for header in reader.fieldnames)
-            ):
-                skipped.append({
-                    **row,
-                    "file": path.name,
-                    "reason": f"wrong number of columns on CSV line {line_number}",
-                })
+            if None in raw or any(value is None for value in raw.values()):
+                reason = f"wrong number of columns on CSV line {line_number}"
+                if skipped is None:
+                    raise ValueError(f"{path.name}: {reason}.")
+                skipped.append({**row, "file": path.name, "reason": reason})
                 continue
 
+            _check_single_line(raw, path.name, reader.line_num)
             if not row["roll no/usn no"]:
                 reason = f"roll no/USN is empty on CSV line {line_number}"
                 if skipped is None:
@@ -371,6 +375,9 @@ def student_class(row: dict[str, str]) -> tuple[str, str, str] | None:
     return None
 
 
+_VISIT_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?")
+
+
 def class_arrivals(rows, day: date, group: tuple[str, str, str], start: str, end: str):
     """First arrival per USN in [start, end), plus incomplete class data in that window."""
     clock = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
@@ -387,7 +394,7 @@ def class_arrivals(rows, day: date, group: tuple[str, str, str], start: str, end
         if row["date"] != day.isoformat():
             raise ValueError("Visit dates do not match this day. Check the synced file.")
         arrival = row["in_time"]
-        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?", arrival):
+        if not _VISIT_TIME.fullmatch(arrival):
             raise ValueError("Invalid arrival time. Check the synced file.")
         if not start <= arrival[:5] < end:
             continue
@@ -1207,8 +1214,12 @@ class DeviceProtocol:
         return bytes(received)
 
 
-def validate_daily_csv(data: bytes, filename: str) -> None:
-    """Validate downloaded CSV data while accepting old identity headers."""
+def _validated_visits(data: bytes, filename: str) -> list[tuple[str, ...]]:
+    """Read canonical visit values, independent of CSV quoting and legacy headers."""
+    day = parse_daily_filename(filename)
+    if day is None:
+        raise ValueError(f"Invalid daily CSV filename: {filename!r}")
+    visits = []
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -1239,14 +1250,41 @@ def validate_daily_csv(data: bytes, filename: str) -> None:
             if None in row or any(value is None for value in row.values()):
                 raise ValueError(f"{location} has the wrong number of columns.")
 
+            _check_single_line(row, filename, reader.line_num)
             for field in ("roll no/usn no", "date", "in_time"):
                 if not row[header_map[field]].strip():
                     raise ValueError(f"{location} has an empty {field} field.")
+            if row[header_map["date"]].strip() != day.isoformat():
+                raise ValueError(f"{location} has a date that does not match the filename.")
+            for field in ("in_time", "out_time"):
+                value = row[header_map[field]].strip()
+                if value and not _VISIT_TIME.fullmatch(value):
+                    raise ValueError(f"{location} has an invalid {field}.")
+            visits.append(tuple(row[header_map[field]].strip() for field in CSV_FIELDS))
+        return visits
 
     except csv.Error as exc:
         raise ValueError(
             f"{filename} contains malformed CSV data: {exc}"
         ) from exc
+
+
+def validate_daily_csv(data: bytes, filename: str, *, saved: bytes | None = None) -> None:
+    """The reader only appends visits or completes an existing checkout in place."""
+    incoming = _validated_visits(data, filename)
+    if not saved or saved == data:
+        return
+    try:
+        previous = _validated_visits(saved, filename)
+    except ValueError as exc:
+        raise ValueError(f"{filename}: cannot verify the saved copy. Check it before syncing. {exc}") from exc
+
+    if len(incoming) < len(previous):
+        raise ValueError(f"{filename}: the reader has fewer visits. Kept the saved copy.")
+    for number, (old, new) in enumerate(zip(previous, incoming), start=1):
+        # out_time is the last column. Once filled it must also be preserved.
+        if old[:-1] != new[:-1] or (old[-1] and old[-1] != new[-1]):
+            raise ValueError(f"{filename}: visit {number} conflicts with the saved copy. Kept the saved copy.")
 
 
 def sync_remote_csvs(
@@ -1298,28 +1336,17 @@ def sync_remote_csvs(
         data = protocol.download_file(filename, size)
 
         try:
-            validate_daily_csv(data, filename)
-        except ValueError as exc:
+            saved = destination.read_bytes() if destination.exists() else None
+            validate_daily_csv(data, filename, saved=saved)
+        except (OSError, ValueError) as exc:
             failed.append(str(exc))
             continue
 
-        if destination.exists():
-            saved = destination.read_bytes()
+        if saved == data:
+            unchanged += 1
+            continue
 
-            if saved == data:
-                unchanged += 1
-                continue
-
-            # Visits are only ever added or completed, so a copy with fewer
-            # rows is incomplete: keep the one already saved.
-            if data.count(b"\n") < saved.count(b"\n"):
-                failed.append(
-                    f"{filename}: the reader's copy has fewer visits than the "
-                    "saved one, so the saved copy was kept"
-                )
-                continue
-
-        was_existing = destination.exists()
+        was_existing = saved is not None
         temporary = destination.with_suffix(".part")
         try:
             temporary.write_bytes(data)

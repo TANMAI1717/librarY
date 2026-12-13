@@ -3752,7 +3752,7 @@ class VisitsPage(ctk.CTkFrame):
                 symbol="warning",
                 colour="icon_orange",
                 title="This day's visit file can't be read",
-                body="Sync again to replace it, or check the file in the visits folder.",
+                body="Check the file in the visits folder. Move it to a safe location before syncing a replacement.",
                 details=f"Details: {exc}",
                 action=("Show Files", lambda: self.app.open_folder(RAW_DIR)),
             )
