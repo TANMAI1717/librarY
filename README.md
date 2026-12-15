@@ -96,6 +96,31 @@ python library_register_gui.py
 >
 > Your choices are saved for next time.
 
+### Checking visit records
+
+**Sync Visits** downloads missing days and checks the reader’s three newest files.
+Use **Full resync** to check every day on the reader, including older checkouts.
+This takes longer over Bluetooth. **Sync Again** repeats the selected mode.
+Run **Make Excel Files** after a correction to update the daily workbooks.
+
+**Visits → Today** shows a sync time only when today’s file was verified.
+Otherwise the page identifies the saved copy. Under **History**, choose a past
+day and click **No tap-out** to show visits without a recorded departure.
+The button appears only when needed. **Show all visits** clears the filter.
+Search stays within the selected day. Neither filter changes class exports.
+
+### Restoring a daily CSV
+
+Each checked day keeps up to three versions on this PC. For an initial backup
+of older days still on the reader, run **Full resync**. On **Sync visits**,
+click **Open Folder** and open `backups/DD_MM_YYYY/`. The highest numbered
+CSV is the newest. Keep the backups private along with the original records.
+
+To restore a file, close the app, move any existing daily CSV somewhere safe,
+then copy the desired version into `raw_csv_files` and name it `DD_MM_YYYY.csv`.
+Reopen the app and check **Visits → History** before syncing again.
+These local copies cannot protect against losing the PC or its drive.
+
 ### If sync skips a day
 
 The app accepts appended visits and newly completed checkouts. If the reader

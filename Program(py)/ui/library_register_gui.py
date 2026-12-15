@@ -3528,9 +3528,9 @@ class VisitsPage(ctk.CTkFrame):
         ("usn", "USN / roll no", 116, "w"),
         ("department", "Department", 102, "w"),
         ("section", "Section", 68, "center"),
-        ("type", "Type", 100, "w"),
+        ("type", "Type", 84, "w"),
         ("in", "In", 56, "center"),
-        ("out", "Out", 84, "center"),
+        ("out", "Out", 100, "center"),
     )
 
     def __init__(self, parent, app: LibraryRegisterApp) -> None:
@@ -3549,8 +3549,7 @@ class VisitsPage(ctk.CTkFrame):
             "groups",
             "V",
             "Visits",
-            "Who came in and when, from the visits synced to this PC. Today shows who is still "
-            "in the library; History looks back at any day.",
+            "Review visits saved on this PC. Choose History to check an earlier day.",
         )
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -3626,7 +3625,11 @@ class VisitsPage(ctk.CTkFrame):
         self.summary.bind("<Configure>", lambda e: self.summary.configure(
             wraplength=max(1, int(e.width / ctk.ScalingTracker.get_widget_scaling(self)))))
         self.export = push_button(info, f, "Export class…", self._export_class, width=124)
-        self.export.grid(row=0, column=1, padx=(8, 0))
+        self.missing_day: date | None = None
+        self.missing = push_button(info, f, "No tap-out", self._toggle_missing, width=120)
+        self.missing.grid(row=0, column=1, padx=(8, 0))
+        self.missing.grid_remove()
+        self.export.grid(row=0, column=2, padx=(8, 0))
 
         self.table_box = Box(self)
         self.table_box.grid(row=3, column=0, pady=(0, 16), sticky="nsew")
@@ -3668,6 +3671,10 @@ class VisitsPage(ctk.CTkFrame):
         self.days = dict(sorted(days.items()))
         if self.day not in self.days:
             self.day = next(reversed(self.days), None)
+        self.show()
+
+    def _toggle_missing(self) -> None:
+        self.missing_day = self.day if self.missing_day is None else None
         self.show()
 
     def _search_changed(self) -> None:
@@ -3720,6 +3727,9 @@ class VisitsPage(ctk.CTkFrame):
         today = self.tabs.get() == "Today"
         day = date.today() if today else self.day
         self._show_nav(today)
+        self.missing.grid_remove()
+        if today or day != self.missing_day:
+            self.missing_day = None
         self.table.set_rows([])
         self.export_rows = []
         self.export.grid_remove()
@@ -3771,24 +3781,35 @@ class VisitsPage(ctk.CTkFrame):
         if rows:
             self.export_day, self.export_rows = day, rows
             self.export.grid()
+        missing = sum(not row["out_time"] for row in rows)
+        if day < date.today() and missing:
+            self.missing.configure(text="Show all visits" if self.missing_day else f"No tap-out ({missing})")
+            self.missing.grid()
+        else:
+            self.missing_day = None
         words = self.search.get().strip().lower().split()
         shown = [
             row for row in rows
-            if all(word in f'{row["name"]} {row["roll no/usn no"]} {row["department"]}'.lower() for word in words)
+            if (self.missing_day is None or not row["out_time"])
+            and all(word in f'{row["name"]} {row["roll no/usn no"]} {row["department"]}'.lower() for word in words)
         ]
         count = len(rows)
         visits = f"{count} visit{'' if count == 1 else 's'}"
+        last = self.app.last_synced
+        verified_today = last is not None and last.date() == date.today()
         if today:
-            inside = sum(1 for row in rows if not row["out_time"])
-            last = self.app.last_synced
-            if last is not None and last.date() == date.today():
+            if verified_today:
                 when = f"Last synced at {last:%H:%M}."
+                summary = f"{visits} today, {missing} still in the library. {when}"
             else:
-                when = f"Copied to this PC at {copied:%H:%M}."
-            summary = f"{visits} today, {inside} still in the library. {when}"
+                summary = f"{visits} today. Saved copy from {copied:%H:%M}."
+                if self.app.sync_attempted:
+                    summary += " Today’s file was not verified. Sync again."
         else:
             summary = f"{visits} on {_day_name(day)}."
-        if words:
+        if self.missing_day:
+            summary = f"No tap-out · {len(shown)} of {count} visits shown."
+        elif words:
             summary = f"{len(shown)} of {count} match. " + summary
         self.summary.configure(text=summary)
 
@@ -3805,11 +3826,12 @@ class VisitsPage(ctk.CTkFrame):
                 symbol="inbox",
                 colour="icon_grey",
                 title=f"No visits match “{self.search.get().strip()}”",
-                body="Try part of a name, a USN or a department.",
+                body=("Showing only visits without a tap-out. Try Show all visits." if self.missing_day
+                      else "Try part of a name, a USN or a department."),
             )
             return
         self._clear_problem()
-        still_in = "In library" if day == date.today() else "No tap-out"
+        still_in = "In library" if day == date.today() and verified_today else "No tap-out"
         self.table.set_rows([
             (
                 row["name"],
@@ -3900,7 +3922,9 @@ class LibraryRegisterApp(ctk.CTk):
         self.synced = False
         self.converted = False
         self.reported = False
-        self.last_synced: datetime | None = None  # when this session last synced
+        self.last_synced: datetime | None = None  # only when today's file was verified
+        self.sync_attempted = False
+        self.full_sync = False
         self.current_step = 1
         self.is_busy = False
         self.class_sheet: ClassExportSheet | None = None
@@ -4131,11 +4155,12 @@ class LibraryRegisterApp(ctk.CTk):
             step=1,
             title="Sync visits",
             description=(
-                f"Copies each day's visit file from '{DEVICE_NAME}' to this PC over Bluetooth. "
-                "Pair the reader once in Windows Bluetooth settings before the first sync."
+                f"Pair '{DEVICE_NAME}' in Windows Bluetooth settings. "
+                "Sync Visits copies new and recent files. Full resync checks every day."
             ),
             folder=RAW_DIR,
             primary=("Sync Visits", self.search_and_sync),
+            secondary=("Full resync", lambda: self.search_and_sync(full=True)),
         )
         self._launch_pump()
         self.pages[2] = self._build_page(
@@ -4144,7 +4169,7 @@ class LibraryRegisterApp(ctk.CTk):
             title="Make Excel files",
             description=(
                 "Each day becomes a workbook with a visits sheet and a department summary. "
-                "The latest three days are rebuilt when they change; older ones are kept."
+                "Workbooks are updated when synced visits change."
             ),
             folder=EXCEL_DIR,
             primary=("Make Excel Files", self.convert_files),
@@ -4573,10 +4598,16 @@ class LibraryRegisterApp(ctk.CTk):
                     candidate.close()
         return None, None
 
-    def search_and_sync(self) -> None:
+    def _begin_sync(self, full: bool) -> None:
+        self.full_sync = full
+        self.sync_attempted = True
+        self.last_synced = None
+        self._set_busy(True)
+
+    def search_and_sync(self, *, full: bool = False) -> None:
         if self.is_busy:
             return
-        self._set_busy(True)
+        self._begin_sync(full)
         self.set_status("Looking for the desk reader on paired Bluetooth ports…", level="working")
         self.close_connection()
 
@@ -4593,14 +4624,16 @@ class LibraryRegisterApp(ctk.CTk):
             protocol = DeviceProtocol(connection)
             self.after(
                 0,
-                lambda: self.set_status(f"Found the reader on {port}. Syncing visits…", level="working"),
+                lambda: self.set_status("Checking all visit files. This may take a while…" if full
+                                        else f"Found the reader on {port}. Syncing visits…", level="working"),
             )
             try:
-                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol)
+                verified: set[date] = set()
+                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol, full=full, verified=verified)
                 self.after(
                     0,
                     lambda: self._on_sync_success(
-                        connection, port, protocol, downloaded, refreshed, unchanged, failed
+                        connection, port, protocol, downloaded, refreshed, unchanged, failed, verified
                     ),
                 )
             except Exception as exc:
@@ -4633,7 +4666,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _sync_problem(self, exc: Exception, port: str | None, step: int) -> None:
         """Explain why a sync stopped, on the page it was started from."""
-        button = "Sync Visits" if step == 1 else "Sync Again"
+        button = "Sync Again" if step == 2 else ("Full resync" if self.full_sync else "Sync Visits")
         where = f" on {port}" if port else ""
         if isinstance(exc, ValueError) and "did not report any" in str(exc):
             self._show_notice(
@@ -4692,30 +4725,30 @@ class LibraryRegisterApp(ctk.CTk):
         refreshed: int,
         unchanged: int,
         failed: list[str],
+        verified: set[date],
     ) -> None:
         self.connection = connection
         self.device_port = port
         self.protocol_client = protocol
         self._update_connection_badge()
-        if self._nothing_synced(downloaded, refreshed, unchanged, failed, step=self.current_step):
+        if not self._record_sync(verified, failed, step=self.current_step):
             return
-        self.synced = True
-        self.converted = False
-        self.last_synced = datetime.now()
-        self._set_busy(False)
         if failed:
             self._show_sync_skipped(failed)
         self.show_page(2)
         self._sync_status(downloaded, refreshed, unchanged, failed)
 
-    def _nothing_synced(
-        self, downloaded: int, refreshed: int, unchanged: int, failed: list[str], *, step: int
-    ) -> bool:
-        """Show a failure when none of the visit files passed the sync."""
-        if not failed or downloaded or refreshed or unchanged:
-            return False
+    def _record_sync(self, verified: set[date], failed: list[str], *, step: int) -> bool:
+        """Only files checked in this run can establish freshness."""
+        now = datetime.now()
+        self.last_synced = now if now.date() in verified else None
+        if verified:
+            self.synced = True
+            self.converted = False
+            self._set_busy(False)
+            return True
         self._set_busy(False)
-        retry = "Sync Again" if step == 2 else "Sync Visits"
+        retry = "Sync Again" if step == 2 else ("Full resync" if self.full_sync else "Sync Visits")
         self._show_notice(
             step,
             symbol="error",
@@ -4726,7 +4759,7 @@ class LibraryRegisterApp(ctk.CTk):
             details=self._skipped(failed),
         )
         self.set_status("No visit files could be synced.", level="error")
-        return True
+        return False
 
     def _show_sync_skipped(self, failed: list[str]) -> None:
         count = len(failed)
@@ -4743,7 +4776,7 @@ class LibraryRegisterApp(ctk.CTk):
     def _sync_status(self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]) -> None:
         skipped = f", {len(failed)} skipped" if failed else ""
         self.set_status(
-            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} unchanged{skipped}.",
+            f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} kept{skipped}.",
             level="warning" if failed else "success",
         )
 
@@ -4766,31 +4799,30 @@ class LibraryRegisterApp(ctk.CTk):
         if self.is_busy:
             return
         if self.protocol_client is None or self.connection is None or not self.connection.is_open:
-            self.search_and_sync()
+            self.search_and_sync(full=self.full_sync)
             return
 
-        self._set_busy(True)
-        self.set_status("Syncing visits from the reader…", level="working")
+        full = self.full_sync
+        self._begin_sync(full)
+        self.set_status("Checking all visit files. This may take a while…" if full
+                        else "Syncing visits from the reader…", level="working")
         protocol = self.protocol_client
 
         def worker() -> None:
             try:
-                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol)
-                self.after(0, lambda: self._on_retry_success(downloaded, refreshed, unchanged, failed))
+                verified: set[date] = set()
+                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol, full=full, verified=verified)
+                self.after(0, lambda: self._on_retry_success(downloaded, refreshed, unchanged, failed, verified))
             except Exception as exc:
                 self.after(0, lambda err=exc: self._on_retry_error(err))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_retry_success(
-        self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]
+        self, downloaded: int, refreshed: int, unchanged: int, failed: list[str], verified: set[date]
     ) -> None:
-        if self._nothing_synced(downloaded, refreshed, unchanged, failed, step=2):
+        if not self._record_sync(verified, failed, step=2):
             return
-        self.synced = True
-        self.converted = False
-        self.last_synced = datetime.now()
-        self._set_busy(False)
         self._refresh_stepper_styles()
         if failed:
             self._show_sync_skipped(failed)
