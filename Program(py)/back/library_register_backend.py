@@ -634,7 +634,7 @@ def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
 
 
 def convert_all_daily_csvs() -> tuple[int, int, list[str], list[str]]:
-    """Convert daily CSVs; refresh the newest three workbooks when needed.
+    """Refresh recent workbooks and older ones whose source CSV has changed.
 
     Returns:
         (created_count, refreshed_count, skipped_names, failed)
@@ -664,25 +664,17 @@ def convert_all_daily_csvs() -> tuple[int, int, list[str], list[str]]:
     for _, csv_path in csv_files:
         xlsx_path = EXCEL_DIR / f"{csv_path.stem}.xlsx"
 
-        if (
-            xlsx_path.exists()
-            and csv_path.name not in newest_three
-            and workbook_is_readable(xlsx_path)
-        ):
-            skipped.append(xlsx_path.name)
-            continue
-
-        existed = xlsx_path.exists()
-
-        if (
-            existed
-            and csv_path.name in newest_three
-            and daily_workbook_matches(csv_path, xlsx_path)
-        ):
-            skipped.append(xlsx_path.name)
-            continue
-
         try:
+            existed = xlsx_path.exists()
+            if existed:
+                # A full sync can update a day outside the usual three-day window.
+                compare_rows = (csv_path.name in newest_three
+                                or csv_path.stat().st_mtime_ns >= xlsx_path.stat().st_mtime_ns)
+                current = (daily_workbook_matches(csv_path, xlsx_path) if compare_rows
+                           else workbook_is_readable(xlsx_path))
+                if current:
+                    skipped.append(xlsx_path.name)
+                    continue
             build_daily_workbook(csv_path, xlsx_path)
         except Exception as exc:
             reason = str(exc)
@@ -1287,11 +1279,40 @@ def validate_daily_csv(data: bytes, filename: str, *, saved: bytes | None = None
             raise ValueError(f"{filename}: visit {number} conflicts with the saved copy. Kept the saved copy.")
 
 
+BACKUP_LIMIT = 3
+
+
+def _save_visit_versions(destination: Path, saved: bytes | None, data: bytes) -> None:
+    """Keep three validated versions per day outside the daily CSV scan."""
+    folder = destination.parent / "backups" / destination.stem
+    folder.mkdir(parents=True, exist_ok=True)
+    versions = sorted(folder.glob("[0-9]" * 10 + ".csv"))
+    number = int(versions[-1].stem) if versions else 0
+    latest = versions[-1].read_bytes() if versions else None
+    # A previous attempt may have saved the backup but failed to replace the live file.
+    # Avoid rotating the same two versions again on each retry.
+    pending = () if latest == data else (saved, data)
+    for content in pending:
+        if not content or latest == content:
+            continue
+        number += 1
+        target = folder / f"{number:010d}.csv"
+        with TemporaryDirectory(dir=folder) as staging:
+            temporary = Path(staging) / target.name
+            temporary.write_bytes(content)
+            temporary.replace(target)
+        versions.append(target)
+        latest = content
+    for old in versions[:-BACKUP_LIMIT]:
+        old.unlink()
+
+
 def sync_remote_csvs(
-    protocol: DeviceProtocol,
+    protocol: DeviceProtocol, *, full: bool = False, verified: set[date] | None = None,
 ) -> tuple[int, int, int, list[str]]:
     """
-    Download missing historic CSVs and refresh the latest three files.
+    Download missing files and recheck the newest three, or every file in full mode.
+    If provided, verified records only days actually checked and saved this run.
 
     A file whose content fails validation is not saved and does not stop the
     remaining files from syncing. Connection errors still abort the sync.
@@ -1300,6 +1321,8 @@ def sync_remote_csvs(
         (downloaded_count, refreshed_count, unchanged_count, failed)
         ``failed`` lists "file: reason" for files rejected by validation.
     """
+    if verified is not None:
+        verified.clear()
     remote_files = protocol.list_files()
 
     if not remote_files:
@@ -1324,8 +1347,14 @@ def sync_remote_csvs(
     for filename, size in sorted_remote:
         destination = RAW_DIR / filename
 
+        day = parse_daily_filename(filename)
+        if day is None:
+            failed.append(f"Invalid daily CSV filename: {filename!r}")
+            continue
+
         must_check = (
-            not destination.exists()
+            full
+            or not destination.exists()
             or filename in newest_three
         )
 
@@ -1342,21 +1371,28 @@ def sync_remote_csvs(
             failed.append(str(exc))
             continue
 
+        try:
+            _save_visit_versions(destination, saved, data)
+        except OSError as exc:
+            failed.append(f"{filename}: backup failed. Check free space and folder permissions "
+                          f"({exc.strerror or exc}).")
+            continue
+
+        if saved != data:
+            try:
+                with TemporaryDirectory(dir=destination.parent) as staging:
+                    temporary = Path(staging) / filename
+                    temporary.write_bytes(data)
+                    temporary.replace(destination)
+            except OSError as exc:
+                failed.append(f"{filename}: could not be saved ({exc.strerror or exc})")
+                continue
+
+        if verified is not None:
+            verified.add(day)
         if saved == data:
             unchanged += 1
-            continue
-
-        was_existing = saved is not None
-        temporary = destination.with_suffix(".part")
-        try:
-            temporary.write_bytes(data)
-            temporary.replace(destination)
-        except OSError as exc:
-            temporary.unlink(missing_ok=True)
-            failed.append(f"{filename}: could not be saved ({exc.strerror or exc})")
-            continue
-
-        if was_existing:
+        elif saved is not None:
             refreshed += 1
         else:
             downloaded += 1
