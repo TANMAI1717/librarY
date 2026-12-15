@@ -87,7 +87,7 @@ BluetoothSerial SerialBT;
 
 bool sdReady = false;
 bool rtcReady = false;
-
+SPIClass sdSPI(HSPI);
 // ------------------------------ Card record ------------------------------
 #pragma pack(push, 1)
 struct VisitorCard {
@@ -725,6 +725,7 @@ void setup() {
 
 
   SPI.begin(18, 19, 23);
+  sdSPI.begin(14, 27, 13, SD_CS_PIN);
   pinMode(RFID_SS_PIN, OUTPUT);
   pinMode(SD_CS_PIN, OUTPUT);
   digitalWrite(RFID_SS_PIN, HIGH);
@@ -740,7 +741,7 @@ void setup() {
     Serial.println(F("DS3231 ready."));
   } else Serial.println(F("WARNING: DS3231 not detected."));
 
-  sdReady = SD.begin(SD_CS_PIN, SPI);
+  sdReady = SD.begin(SD_CS_PIN, sdSPI);
   Serial.println(sdReady ? F("microSD ready.") : F("WARNING: microSD initialisation failed."));
   if (sdReady && !restoreInterruptedFiles()) {
     Serial.println(F("Could not restore all daily CSV backups."));
@@ -748,6 +749,8 @@ void setup() {
 
   rfid.PCD_Init();
   delay(4);
+  Serial.println(F("RC522 version check:"));
+  rfid.PCD_DumpVersionToSerial();
   Serial.println(F("RC522 initialised."));
 
   if (SerialBT.begin(DEVICE_NAME)) Serial.println(F("Bluetooth Classic ready: LibraryRegister-ESP32"));
