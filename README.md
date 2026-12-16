@@ -109,6 +109,10 @@ python library_register_gui.py
 ### Checking visit records
 
 **Sync Visits** downloads missing days and checks the reader’s three newest files.
+While the app stays open and connected, it repeats this check every minute.
+It skips a check during another task or an open dialog. If the reader disconnects,
+click **Sync Visits** to reconnect. Auto-sync updates visit files only.
+
 Use **Full resync** to check every day on the reader, including older checkouts.
 This takes longer over Bluetooth. **Sync Again** repeats the selected mode.
 Run **Make Excel Files** after a correction to update the daily workbooks.
@@ -196,7 +200,7 @@ The firmware is [`esp32_codes_1/esp32_codes_1.ino`](esp32_codes_1/esp32_codes_1.
 3. When prompted, hold the writable sticker on the reader within 10 seconds.
    Wait for `Card registration successful.` This replaces existing sticker data.
 
-The reader starts a 30-second cooldown for each card after a visit is saved.
+The reader starts a 10-second cooldown for each card after a visit is saved.
 It tracks up to 256 active cooldowns. If all slots are in use, wait for one to
 expire and tap again. A busy warning means the visit was not recorded.
 

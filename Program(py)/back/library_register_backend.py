@@ -1307,6 +1307,10 @@ def _save_visit_versions(destination: Path, saved: bytes | None, data: bytes) ->
         old.unlink()
 
 
+class NoVisitFiles(ValueError):
+    """The reader replied successfully but has no daily files yet."""
+
+
 def sync_remote_csvs(
     protocol: DeviceProtocol, *, full: bool = False, verified: set[date] | None = None,
 ) -> tuple[int, int, int, list[str]]:
@@ -1326,7 +1330,7 @@ def sync_remote_csvs(
     remote_files = protocol.list_files()
 
     if not remote_files:
-        raise ValueError(
+        raise NoVisitFiles(
             "The ESP32 did not report any daily CSV files."
         )
 
