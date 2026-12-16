@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>librarY – Smart Library Visitor Management System | Hardware Wiring Schematic</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #f8fafc;
+      --grid-minor: rgba(148, 163, 184, 0.16);
+      --grid-major: rgba(100, 116, 139, 0.22);
+      --panel-bg: #ffffff;
+      --panel-border: #cbd5e1;
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      --pcb-dark: #1e293b;
+      --pcb-blue: #0f2942;
+      --pcb-green: #064e3b;
+      --pill-bg: #ffffff;
+      --pill-border: #94a3b8;
+    }
+
+    body.dark-blueprint {
+      --bg-canvas: #071120;
+      --grid-minor: rgba(56, 189, 248, 0.08);
+      --grid-major: rgba(56, 189, 248, 0.16);
+      --panel-bg: #0c1a2e;
+      --panel-border: #1e3a5f;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --pill-bg: #0f172a;
+      --pill-border: #334155;
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: var(--bg-canvas);
+      color: var(--text-main);
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    .font-mono-tech {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Engineering Grid Background */
+    .blueprint-grid {
+      background-color: var(--bg-canvas);
+      background-image:
+        linear-gradient(to right, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(to right, var(--grid-minor) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-minor) 1px, transparent 1px);
+      background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+    }
+
+    /* Wire transitions and interactive states */
+    .wire-group {
+      cursor: pointer;
+      transition: opacity 0.2s ease, filter 0.2s ease;
+    }
+
+    .wire-path {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: stroke-width 0.18s ease, filter 0.18s ease;
+    }
+
+    .wire-casing {
+      fill: none;
+      stroke: var(--bg-canvas);
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      opacity: 0.92;
+      transition: stroke 0.25s ease;
+    }
+
+    .wire-group:hover .wire-path,
+    .wire-group.is-selected .wire-path {
+      stroke-width: 5.5px !important;
+      filter: drop-shadow(0 0 6px currentColor);
+    }
+
+    .wire-group.is-dimmed {
+      opacity: 0.16;
+    }
+
+    .pin-node {
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+
+    .pin-node:hover circle.pin-ring {
+      stroke-width: 3px;
+      r: 6.5;
+    }
+
+    @keyframes pulseWave {
+      0% { opacity: 0.25; transform: scale(0.96); }
+      50% { opacity: 0.9; transform: scale(1.02); }
+      100% { opacity: 0.25; transform: scale(0.96); }
+    }
+
+    .nfc-wave {
+      transform-origin: 245px 155px;
+      animation: pulseWave 2.8s infinite ease-in-out;
+    }
+
+    @media print {
+      .no-print {
+        display: none !important;
+      }
+      body {
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
+      .blueprint-grid {
+        background: #ffffff !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Engineering Header Bar -->
+  <header class="border-b px-4 py-3 sm:px-6 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30 shadow-sm"
+          style="background-color: var(--panel-bg); border-color: var(--panel-border);">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-lg bg-slate-900 border border-sky-500/40 flex items-center justify-center text-sky-400 font-mono-tech font-bold text-lg shadow-inner">
+        Y
+      </div>
+      <div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h1 class="text-base sm:text-lg font-bold tracking-tight">
+            librarY <span class="font-normal opacity-75">— Smart Library Visitor Management System</span>
+          </h1>
+          <span class="px-2 py-0.5 text-[11px] font-mono-tech font-semibold rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+            DUAL-SPI REV 2.0 (VERIFIED)
+          </span>
+        </div>
+        <p class="text-xs opacity-75">
+          Hardware Wiring Schematic • ESP32-WROOM-DA • MFRC522 (VSPI) • MicroSD (HSPI) • DS3231 RTC (I2C)
+        </p>
+      </div>
+    </div>
+
+    <!-- Action & Theme Controls -->
+    <div class="flex items-center gap-2 flex-wrap no-print">
+      <button id="btnThemeToggle"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition hover:opacity-90"
+              style="background-color: var(--bg-canvas); border-color: var(--panel-border);">
+        <span id="themeIcon">🌙</span>
+        <span id="themeLabel">Dark Blueprint</span>
+      </button>
+
+      <div class="flex items-center rounded-lg border overflow-hidden" style="border-color: var(--panel-border);">
+        <button id="btnZoomOut" title="Zoom Out" class="px-2.5 py-1.5 text-xs font-mono-tech hover:bg-slate-500/10">−</button>
+        <span id="zoomReadout" class="px-2 py-1.5 text-xs font-mono-tech border-x" style="border-color: var(--panel-border);">100%</span>
+        <button id="btnZoomIn" title="Zoom In" class="px-2.5 py-1.5 text-xs font-mono-tech hover:bg-slate-500/10">+</button>
+        <button id="btnZoomReset" title="Reset View" class="px-2.5 py-1.5 text-xs font-medium border-l hover:bg-slate-500/10" style="border-color: var(--panel-border);">Fit</button>
+      </div>
+
+      <button id="btnToggleRef"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-600 text-white hover:bg-sky-700 transition shadow-sm">
+        Pin Table & Firmware
+      </button>
+
+      <button onclick="window.print()"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium border hover:bg-slate-500/10 transition"
+              style="border-color: var(--panel-border);">
+        Print / PDF
+      </button>
+    </div>
+  </header>
+
+  <!-- Interactive Bus Filter & Live Signal Inspector Bar -->
+  <div class="border-b px-4 py-2.5 sm:px-6 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 z-20"
+       style="background-color: var(--panel-bg); border-color: var(--panel-border);">
+
+    <!-- Bus Filter Pills -->
+    <div class="flex items-center gap-1.5 flex-wrap no-print" id="busFilterBar">
+      <span class="text-xs font-semibold uppercase tracking-wider opacity-60 mr-1">Bus Filter:</span>
+      <button data-bus="ALL" class="bus-btn active px-2.5 py-1 rounded-md text-xs font-semibold border transition bg-slate-800 text-white border-slate-700">
+        All Connections (17)
+      </button>
+      <button data-bus="VSPI" class="bus-btn px-2.5 py-1 rounded-md text-xs font-semibold border transition flex items-center gap-1.5" style="border-color: var(--panel-border);">
+        <span class="w-2.5 h-2.5 rounded-full bg-sky-500"></span> VSPI (RC522)
+      </button>
+      <button data-bus="HSPI" class="bus-btn px-2.5 py-1 rounded-md text-xs font-semibold border transition flex items-center gap-1.5" style="border-color: var(--panel-border);">
+        <span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span> HSPI (MicroSD)
+      </button>
+      <button data-bus="I2C" class="bus-btn px-2.5 py-1 rounded-md text-xs font-semibold border transition flex items-center gap-1.5" style="border-color: var(--panel-border);">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> I2C (DS3231)
+      </button>
+      <button data-bus="POWER" class="bus-btn px-2.5 py-1 rounded-md text-xs font-semibold border transition flex items-center gap-1.5" style="border-color: var(--panel-border);">
+        <span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> 3.3V / 5V Power
+      </button>
+      <button data-bus="GND" class="bus-btn px-2.5 py-1 rounded-md text-xs font-semibold border transition flex items-center gap-1.5" style="border-color: var(--panel-border);">
+        <span class="w-2.5 h-2.5 rounded-full bg-slate-600"></span> Common GND
+      </button>
+    </div>
+
+    <!-- Live Wire / Signal Inspector Readout -->
+    <div id="signalInspector" class="flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg border text-xs font-mono-tech"
+         style="background-color: var(--bg-canvas); border-color: var(--panel-border);">
+      <div class="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
+        <span id="inspBadge" class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 font-bold">READY</span>
+        <span id="inspRoute" class="font-semibold">Hover or click any wire/pin to inspect signal routing &amp; firmware config</span>
+      </div>
+      <span id="inspMeta" class="hidden sm:inline opacity-70 whitespace-nowrap">3.3V Logic • Isolated SPI Buses</span>
+    </div>
+  </div>
+
+  <!-- Main Schematic Viewport -->
+  <main class="flex-1 relative overflow-hidden blueprint-grid flex flex-col items-center justify-center p-2 sm:p-4">
+    <div id="svgViewport" class="w-full max-w-[1440px] overflow-auto rounded-xl border shadow-lg relative"
+         style="border-color: var(--panel-border); background-color: transparent;">
+
+      <!-- High-Precision Engineering SVG Schematic -->
+      <svg id="schematicSvg" viewBox="0 0 1400 880" class="w-full h-auto min-w-[960px] select-none block" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <!-- Subtle Drop Shadow for PCB Modules -->
+          <filter id="pcbShadow" x="-8%" y="-8%" width="116%" height="116%">
+            <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#020617" flood-opacity="0.24" />
+          </filter>
+
+          <!-- Gold Pin Metallic Gradient -->
+          <linearGradient id="goldPin" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#fde047" />
+            <stop offset="50%" stop-color="#eab308" />
+            <stop offset="100%" stop-color="#a16207" />
+          </linearGradient>
+
+          <!-- Silver RF Shield Gradient -->
+          <linearGradient id="rfShield" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#e2e8f0" />
+            <stop offset="50%" stop-color="#cbd5e1" />
+            <stop offset="100%" stop-color="#94a3b8" />
+          </linearGradient>
+
+          <!-- CR2032 Coin Cell Gradient -->
+          <linearGradient id="coinCell" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#f8fafc" />
+            <stop offset="60%" stop-color="#cbd5e1" />
+            <stop offset="100%" stop-color="#64748b" />
+          </linearGradient>
+        </defs>
+
+        <!-- ===================================================================== -->
+        <!-- LAYER 1: SCHEMATIC TITLE BLOCK & ENGINEERING LEGEND (TOP / BOTTOM)    -->
+        <!-- ===================================================================== -->
+        <g id="layer-annotations">
+          <!-- Top-Left Title Stamp -->
+          <rect x="24" y="20" width="430" height="64" rx="8" fill="var(--panel-bg)" stroke="var(--panel-border)" stroke-width="1.5" />
+          <text x="38" y="43" fill="var(--text-main)" font-size="14" font-weight="700">SCHEMATIC: librarY SMART VISITOR TERMINAL</text>
+          <text x="38" y="61" fill="var(--text-muted)" font-size="11" font-family="JetBrains Mono, monospace">ARCHITECTURE: DUAL INDEPENDENT SPI (VSPI + HSPI) + I2C</text>
+          <text x="38" y="76" fill="#0284c7" font-size="10" font-weight="600" font-family="JetBrains Mono, monospace">FIX: ISOLATED RC522 &amp; MICROSD BUSES (NO MISO CONTENTION)</text>
+
+          <!-- Top-Right Bus Color Legend -->
+          <rect x="836" y="20" width="540" height="64" rx="8" fill="var(--panel-bg)" stroke="var(--panel-border)" stroke-width="1.5" />
+          <text x="852" y="38" fill="var(--text-muted)" font-size="10" font-weight="700" letter-spacing="0.06em">COMMUNICATION BUS &amp; POWER RAIL LEGEND</text>
+
+          <!-- Legend Item 1: VSPI -->
+          <line x1="852" y1="53" x2="876" y2="53" stroke="#0284c7" stroke-width="4" stroke-linecap="round" />
+          <text x="882" y="57" fill="var(--text-main)" font-size="11" font-weight="600">VSPI (RC522)</text>
+
+          <!-- Legend Item 2: HSPI -->
+          <line x1="975" y1="53" x2="999" y2="53" stroke="#9333ea" stroke-width="4" stroke-linecap="round" />
+          <text x="1005" y="57" fill="var(--text-main)" font-size="11" font-weight="600">HSPI (MicroSD)</text>
+
+          <!-- Legend Item 3: I2C -->
+          <line x1="1112" y1="53" x2="1136" y2="53" stroke="#059669" stroke-width="4" stroke-linecap="round" />
+          <text x="1142" y="57" fill="var(--text-main)" font-size="11" font-weight="600">I2C (DS3231)</text>
+
+          <!-- Legend Item 4: Power -->
+          <line x1="852" y1="72" x2="876" y2="72" stroke="#dc2626" stroke-width="4" stroke-linecap="round" />
+          <text x="882" y="75" fill="var(--text-main)" font-size="10.5" font-weight="600">3.3V Rail</text>
+
+          <line x1="952" y1="72" x2="976" y2="72" stroke="#ea580c" stroke-width="4" stroke-linecap="round" />
+          <text x="982" y="75" fill="var(--text-main)" font-size="10.5" font-weight="600">VIN / 5V Rail</text>
+
+          <line x1="1072" y1="72" x2="1096" y2="72" stroke="#334155" stroke-width="4" stroke-linecap="round" />
+          <text x="1102" y="75" fill="var(--text-main)" font-size="10.5" font-weight="600">Common GND (Star Ground)</text>
+        </g>
+
+        <!-- ===================================================================== -->
+        <!-- LAYER 2: WIRELESS NFC TAG INDICATOR (TOP-LEFT ABOVE RC522)            -->
+        <!-- ===================================================================== -->
+        <g id="module-ntag213">
+          <!-- NTAG213 Sticker Representation -->
+          <rect x="44" y="110" width="180" height="86" rx="12" fill="var(--panel-bg)" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4" />
+          <circle cx="92" cy="153" r="24" fill="none" stroke="#0284c7" stroke-width="2" />
+          <circle cx="92" cy="153" r="17" fill="none" stroke="#0284c7" stroke-width="1.5" />
+          <circle cx="92" cy="153" r="10" fill="none" stroke="#0284c7" stroke-width="1.5" />
+          <rect x="88" y="149" width="8" height="8" rx="1" fill="#0284c7" />
+          <text x="126" y="140" fill="var(--text-main)" font-size="12" font-weight="700">NTAG213 Tag</text>
+          <text x="126" y="156" fill="#0284c7" font-size="10" font-weight="600" font-family="JetBrains Mono, monospace">13.56 MHz RFID</text>
+          <text x="126" y="171" fill="var(--text-muted)" font-size="9.5">Wireless Coupling</text>
+          <text x="126" y="183" fill="var(--text-muted)" font-size="9">(No Wired Pins)</text>
+
+          <!-- RF Inductive Coupling Waves to RC522 -->
+          <g class="nfc-wave" stroke="#0284c7" fill="none" stroke-width="2" stroke-linecap="round">
+            <path d="M 232 140 Q 248 153 232 166" />
+            <path d="M 242 133 Q 264 153 242 173" />
+            <path d="M 252 126 Q 280 153 252 180" />
+          </g>
+        </g>
+
+        <!-- ===================================================================== -->
+        <!-- LAYER 3: HARDWARE MODULES (PERIPHERALS + CENTRAL ESP32-WROOM-DA)      -->
+        <!-- ===================================================================== -->
+
+        <!-- --------------------------------------------------------------------- -->
+        <!-- MODULE A: MFRC522 RC522 NFC/RFID READER (LEFT SIDE: x=44..294, y=220..650) -->
+        <!-- --------------------------------------------------------------------- -->
+        <g id="module-rc522" filter="url(#pcbShadow)">
+          <!-- Blue PCB Board -->
+          <rect x="44" y="220" width="250" height="430" rx="14" fill="#0c3b6e" stroke="#38bdf8" stroke-width="2" />
+          <!-- Mounting Holes -->
+          <circle cx="64" cy="240" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="274" cy="240" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="64" cy="630" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="274" cy="630" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+
+          <!-- Module Title Silkscreen -->
+          <text x="169" y="248" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700" letter-spacing="0.05em">MFRC522 NFC READER</text>
+          <text x="169" y="265" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-family="JetBrains Mono, monospace">13.56 MHz • VSPI SLAVE (3.3V)</text>
+
+          <!-- PCB Etched Inductive Antenna Coil (Left Interior) -->
+          <rect x="64" y="286" width="118" height="190" rx="10" fill="none" stroke="#38bdf8" stroke-width="2.2" opacity="0.85" />
+          <rect x="72" y="294" width="102" height="174" rx="7" fill="none" stroke="#38bdf8" stroke-width="1.8" opacity="0.7" />
+          <rect x="80" y="302" width="86" height="158" rx="5" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.55" />
+          <text x="123" y="384" text-anchor="middle" fill="#bae6fd" font-size="10" font-weight="600" font-family="JetBrains Mono, monospace">RF ANTENNA</text>
+          <text x="123" y="398" text-anchor="middle" fill="#7dd3fc" font-size="9" font-family="JetBrains Mono, monospace">COIL</text>
+
+          <!-- MFRC522 QFN32 IC Chip -->
+          <rect x="92" y="502" width="62" height="62" rx="4" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5" />
+          <circle cx="101" cy="511" r="2.5" fill="#64748b" />
+          <text x="123" y="531" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">NXP</text>
+          <text x="123" y="544" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-family="JetBrains Mono, monospace">MFRC522</text>
+
+          <!-- 27.12 MHz Crystal Oscillator -->
+          <rect x="102" y="580" width="42" height="18" rx="6" fill="#cbd5e1" stroke="#64748b" stroke-width="1" />
+          <text x="123" y="592" text-anchor="middle" fill="#0f172a" font-size="8" font-weight="700" font-family="JetBrains Mono, monospace">27.12M</text>
+
+          <!-- 8-Pin Right-Edge Header Block on RC522 -->
+          <rect x="200" y="282" width="82" height="332" rx="6" fill="#082749" stroke="#38bdf8" stroke-width="1" />
+
+          <!-- RC522 Pins (Exact Standard Pinout: SDA, SCK, MOSI, MISO, IRQ, GND, RST, 3.3V) -->
+          <!-- y coordinates: 306, 346, 386, 426, 466, 506, 546, 586 -->
+          <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">
+            <!-- Pin 1: SDA / SS -->
+            <text x="264" y="310" text-anchor="end" fill="#38bdf8">SDA/SS</text>
+            <circle cx="280" cy="306" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 2: SCK -->
+            <text x="264" y="350" text-anchor="end" fill="#38bdf8">SCK</text>
+            <circle cx="280" cy="346" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 3: MOSI -->
+            <text x="264" y="390" text-anchor="end" fill="#38bdf8">MOSI</text>
+            <circle cx="280" cy="386" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 4: MISO -->
+            <text x="264" y="430" text-anchor="end" fill="#38bdf8">MISO</text>
+            <circle cx="280" cy="426" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 5: IRQ (Unconnected) -->
+            <text x="264" y="470" text-anchor="end" fill="#94a3b8">IRQ (NC)</text>
+            <circle cx="280" cy="466" r="4.5" fill="#475569" stroke="#94a3b8" stroke-width="1" />
+
+            <!-- Pin 6: GND -->
+            <text x="264" y="510" text-anchor="end" fill="#cbd5e1">GND</text>
+            <circle cx="280" cy="506" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 7: RST -->
+            <text x="264" y="550" text-anchor="end" fill="#38bdf8">RST</text>
+            <circle cx="280" cy="546" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+
+            <!-- Pin 8: 3.3V -->
+            <text x="264" y="590" text-anchor="end" fill="#fca5a5">3.3V</text>
+            <circle cx="280" cy="586" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+          </g>
+        </g>
+
+        <!-- --------------------------------------------------------------------- -->
+        <!-- MODULE B: CENTRAL ESP32-WROOM-DA DEVKIT (x=545..855, y=130..750)      -->
+        <!-- --------------------------------------------------------------------- -->
+        <g id="module-esp32" filter="url(#pcbShadow)">
+          <!-- Main Matte Black DevKit PCB -->
+          <rect x="545" y="130" width="310" height="620" rx="16" fill="#111827" stroke="#475569" stroke-width="2.5" />
+
+          <!-- Corner Mounting Holes -->
+          <circle cx="565" cy="150" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="835" cy="150" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="565" cy="730" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="835" cy="730" r="6" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+
+          <!-- Dual-Antenna ESP32-WROOM-DA RF Module Shield -->
+          <rect x="615" y="146" width="170" height="164" rx="6" fill="url(#rfShield)" stroke="#64748b" stroke-width="1.5" />
+          <!-- Dual Antenna Top Keepout Zone -->
+          <rect x="615" y="146" width="170" height="36" rx="4" fill="#1e293b" />
+          <path d="M 632 174 V 156 H 652 V 168 H 672 V 156 H 688" fill="none" stroke="#eab308" stroke-width="2" />
+          <path d="M 768 174 V 156 H 748 V 168 H 728 V 156 H 712" fill="none" stroke="#eab308" stroke-width="2" />
+          <text x="700" y="216" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="800" font-family="JetBrains Mono, monospace">ESPRESSIF</text>
+          <text x="700" y="233" text-anchor="middle" fill="#1e293b" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">ESP32-WROOM-DA</text>
+          <text x="700" y="250" text-anchor="middle" fill="#334155" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">DUAL ANTENNA MCU</text>
+          <text x="700" y="266" text-anchor="middle" fill="#475569" font-size="8.5" font-family="JetBrains Mono, monospace">VSPI + HSPI + I2C</text>
+
+          <!-- Center Board Silkscreen -->
+          <rect x="652" y="340" width="96" height="32" rx="4" fill="#1f2937" stroke="#374151" />
+          <text x="700" y="354" text-anchor="middle" fill="#9ca3af" font-size="8.5" font-family="JetBrains Mono, monospace">AMS1117-3.3</text>
+          <text x="700" y="366" text-anchor="middle" fill="#6b7280" font-size="8" font-family="JetBrains Mono, monospace">3.3V LDO REG</text>
+
+          <rect x="664" y="405" width="72" height="44" rx="4" fill="#1f2937" stroke="#374151" />
+          <text x="700" y="425" text-anchor="middle" fill="#9ca3af" font-size="8.5" font-family="JetBrains Mono, monospace">CP2102</text>
+          <text x="700" y="438" text-anchor="middle" fill="#6b7280" font-size="8" font-family="JetBrains Mono, monospace">USB-UART</text>
+
+          <!-- EN and BOOT Tactile Buttons -->
+          <rect x="618" y="655" width="32" height="24" rx="4" fill="#334155" stroke="#94a3b8" />
+          <circle cx="634" cy="667" r="6" fill="#0f172a" />
+          <text x="634" y="692" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="700" font-family="JetBrains Mono, monospace">EN</text>
+
+          <rect x="750" y="655" width="32" height="24" rx="4" fill="#334155" stroke="#94a3b8" />
+          <circle cx="766" cy="667" r="6" fill="#0f172a" />
+          <text x="766" y="692" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="700" font-family="JetBrains Mono, monospace">BOOT</text>
+
+          <!-- Micro-USB Port at Bottom Center -->
+          <rect x="672" y="718" width="56" height="38" rx="4" fill="#cbd5e1" stroke="#64748b" stroke-width="1.5" />
+          <text x="700" y="741" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="700" font-family="JetBrains Mono, monospace">USB 5V</text>
+
+          <!-- LEFT HEADER PINS ON ESP32 (x = 558, y = 260 .. 660, step 40) -->
+          <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">
+            <!-- L1: 3V3 (y=260) -->
+            <circle cx="558" cy="260" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="264" fill="#f87171">3V3</text>
+
+            <!-- L2: GND (y=300) -->
+            <circle cx="558" cy="300" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="304" fill="#cbd5e1">GND</text>
+
+            <!-- L3: GPIO 13 (HSPI MOSI) (y=340) -->
+            <circle cx="558" cy="340" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="344" fill="#c084fc">GPIO 13</text>
+
+            <!-- L4: GPIO 14 (HSPI SCK) (y=380) -->
+            <circle cx="558" cy="380" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="384" fill="#c084fc">GPIO 14</text>
+
+            <!-- L5: GPIO 27 (HSPI MISO) (y=420) -->
+            <circle cx="558" cy="420" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="424" fill="#c084fc">GPIO 27</text>
+
+            <!-- L6: GPIO 26 (I2C SCL) (y=460) -->
+            <circle cx="558" cy="460" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="464" fill="#34d399">GPIO 26</text>
+
+            <!-- L7: GPIO 25 (Spare) (y=500) -->
+            <circle cx="558" cy="500" r="4.5" fill="#475569" stroke="#64748b" stroke-width="1" />
+            <text x="572" y="504" fill="#64748b">GPIO 25</text>
+
+            <!-- L8: GPIO 33 (Spare) (y=540) -->
+            <circle cx="558" cy="540" r="4.5" fill="#475569" stroke="#64748b" stroke-width="1" />
+            <text x="572" y="544" fill="#64748b">GPIO 33</text>
+
+            <!-- L9: GPIO 32 (Spare) (y=580) -->
+            <circle cx="558" cy="580" r="4.5" fill="#475569" stroke="#64748b" stroke-width="1" />
+            <text x="572" y="584" fill="#64748b">GPIO 32</text>
+
+            <!-- L10: GND (y=620) -->
+            <circle cx="558" cy="620" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="624" fill="#cbd5e1">GND</text>
+
+            <!-- L11: VIN / 5V (y=660) -->
+            <circle cx="558" cy="660" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+            <text x="572" y="664" fill="#fb923c">VIN / 5V</text>
+          </g>
+
+          <!-- RIGHT HEADER PINS ON ESP32 (x = 842, y = 260 .. 660, step 40) -->
+          <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" text-anchor="end">
+            <!-- R1: 3V3 (y=260) -->
+            <text x="828" y="264" fill="#f87171">3V3</text>
+            <circle cx="842" cy="260" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R2: GND (y=300) -->
+            <text x="828" y="304" fill="#cbd5e1">GND</text>
+            <circle cx="842" cy="300" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R3: GPIO 23 (VSPI MOSI) (y=340) -->
+            <text x="828" y="344" fill="#38bdf8">GPIO 23</text>
+            <circle cx="842" cy="340" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R4: GPIO 22 (RC522 RST) (y=380) -->
+            <text x="828" y="384" fill="#38bdf8">GPIO 22</text>
+            <circle cx="842" cy="380" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R5: GPIO 21 (I2C SDA) (y=420) -->
+            <text x="828" y="424" fill="#34d399">GPIO 21</text>
+            <circle cx="842" cy="420" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R6: GPIO 19 (VSPI MISO) (y=460) -->
+            <text x="828" y="464" fill="#38bdf8">GPIO 19</text>
+            <circle cx="842" cy="460" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R7: GPIO 18 (VSPI SCK) (y=500) -->
+            <text x="828" y="504" fill="#38bdf8">GPIO 18</text>
+            <circle cx="842" cy="500" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R8: GPIO 5 (VSPI CS/SS) (y=540) -->
+            <text x="828" y="544" fill="#38bdf8">GPIO 5</text>
+            <circle cx="842" cy="540" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R9: GPIO 17 (Spare) (y=580) -->
+            <text x="828" y="584" fill="#64748b">GPIO 17</text>
+            <circle cx="842" cy="580" r="4.5" fill="#475569" stroke="#64748b" stroke-width="1" />
+
+            <!-- R10: GPIO 4 (HSPI SD CS) (y=620) -->
+            <text x="828" y="624" fill="#c084fc">GPIO 4</text>
+            <circle cx="842" cy="620" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+
+            <!-- R11: GND (y=660) -->
+            <text x="828" y="664" fill="#cbd5e1">GND</text>
+            <circle cx="842" cy="660" r="5" fill="url(#goldPin)" stroke="#000" stroke-width="1.2" />
+          </g>
+        </g>
+
+        <!-- --------------------------------------------------------------------- -->
+        <!-- MODULE C: MICROSD CARD MODULE (TOP-RIGHT: x=1090..1356, y=130..440)   -->
+        <!-- --------------------------------------------------------------------- -->
+        <g id="module-microsd" filter="url(#pcbShadow)">
+          <!-- Royal Blue PCB -->
+          <rect x="1090" y="130" width="266" height="310" rx="14" fill="#1e1b4b" stroke="#a855f7" stroke-width="2" />
+          <!-- Mounting Holes -->
+          <circle cx="1110" cy="150" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1336" cy="150" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1110" cy="420" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1336" cy="420" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+
+          <!-- Title Silkscreen -->
+          <text x="1223" y="156" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700" letter-spacing="0.04em">MICROSD CARD MODULE</text>
+          <text x="1223" y="173" text-anchor="middle" fill="#d8b4fe" font-size="10.5" font-family="JetBrains Mono, monospace">HSPI BUS • DEDICATED SPI</text>
+
+          <!-- Metallic MicroSD Card Socket (Right Side of Module) -->
+          <rect x="1212" y="196" width="128" height="156" rx="6" fill="url(#rfShield)" stroke="#64748b" stroke-width="1.5" />
+          <rect x="1228" y="214" width="96" height="120" rx="4" fill="#cbd5e1" stroke="#94a3b8" stroke-width="1" />
+          <text x="1276" y="268" text-anchor="middle" fill="#1e293b" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace">microSD</text>
+          <text x="1276" y="284" text-anchor="middle" fill="#475569" font-size="9" font-family="JetBrains Mono, monospace">PUSH-PUSH</text>
+          <text x="1276" y="298" text-anchor="middle" fill="#475569" font-size="9" font-family="JetBrains Mono, monospace">SOCKET</text>
+
+          <!-- Onboard 3.3V Regulator & Level Shifter IC -->
+          <rect x="1222" y="366" width="48" height="26" rx="3" fill="#0f172a" stroke="#94a3b8" />
+          <text x="1246" y="382" text-anchor="middle" fill="#e2e8f0" font-size="8" font-family="JetBrains Mono, monospace">3.3V LDO</text>
+
+          <rect x="1280" y="366" width="52" height="26" rx="3" fill="#0f172a" stroke="#94a3b8" />
+          <text x="1306" y="382" text-anchor="middle" fill="#e2e8f0" font-size="8" font-family="JetBrains Mono, monospace">74LVC125</text>
+
+          <!-- Voltage Note Callout inside Module -->
+          <text x="1223" y="416" text-anchor="middle" fill="#fdba74" font-size="9" font-weight="600" font-family="JetBrains Mono, monospace">*5V VIN w/ LDO (3.3V if bare)</text>
+
+          <!-- 6-Pin Left-Edge Header Block on MicroSD -->
+          <rect x="1102" y="188" width="92" height="224" rx="6" fill="#141136" stroke="#a855f7" stroke-width="1" />
+
+          <!-- MicroSD Pins: GND, VCC, MISO, MOSI, SCK, CS (y = 208, 244, 280, 316, 352, 388) -->
+          <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">
+            <!-- Pin 1: GND -->
+            <circle cx="1104" cy="208" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="212" fill="#cbd5e1">GND</text>
+
+            <!-- Pin 2: VCC -->
+            <circle cx="1104" cy="244" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="248" fill="#fb923c">VCC (5V*)</text>
+
+            <!-- Pin 3: MISO -->
+            <circle cx="1104" cy="280" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="284" fill="#d8b4fe">MISO</text>
+
+            <!-- Pin 4: MOSI -->
+            <circle cx="1104" cy="316" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="320" fill="#d8b4fe">MOSI</text>
+
+            <!-- Pin 5: SCK -->
+            <circle cx="1104" cy="352" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="356" fill="#d8b4fe">SCK</text>
+
+            <!-- Pin 6: CS -->
+            <circle cx="1104" cy="388" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="392" fill="#d8b4fe">CS</text>
+          </g>
+        </g>
+
+        <!-- --------------------------------------------------------------------- -->
+        <!-- MODULE D: DS3231 RTC MODULE (BOTTOM-RIGHT: x=1090..1356, y=500..760)  -->
+        <!-- --------------------------------------------------------------------- -->
+        <g id="module-ds3231" filter="url(#pcbShadow)">
+          <!-- Emerald Green PCB -->
+          <rect x="1090" y="500" width="266" height="260" rx="14" fill="#064e3b" stroke="#10b981" stroke-width="2" />
+          <!-- Mounting Holes -->
+          <circle cx="1110" cy="520" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1336" cy="520" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1110" cy="740" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+          <circle cx="1336" cy="740" r="5.5" fill="var(--bg-canvas)" stroke="#eab308" stroke-width="2" />
+
+          <!-- Title Silkscreen -->
+          <text x="1223" y="526" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700" letter-spacing="0.04em">DS3231 PRECISION RTC</text>
+          <text x="1223" y="543" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-family="JetBrains Mono, monospace">I2C BUS • 0x68 (3.3V)</text>
+
+          <!-- CR2032 Coin Cell Battery Holder -->
+          <circle cx="1276" cy="618" r="46" fill="url(#coinCell)" stroke="#eab308" stroke-width="2.5" />
+          <text x="1276" y="614" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace">CR2032</text>
+          <text x="1276" y="629" text-anchor="middle" fill="#334155" font-size="9" font-weight="700" font-family="JetBrains Mono, monospace">+3V BACKUP</text>
+
+          <!-- DS3231SN SOIC-16 IC & AT24C32 EEPROM -->
+          <rect x="1216" y="682" width="56" height="34" rx="3" fill="#0f172a" stroke="#94a3b8" />
+          <text x="1244" y="702" text-anchor="middle" fill="#e2e8f0" font-size="8.5" font-weight="700" font-family="JetBrains Mono, monospace">DS3231SN</text>
+
+          <rect x="1282" y="682" width="48" height="34" rx="3" fill="#0f172a" stroke="#94a3b8" />
+          <text x="1306" y="702" text-anchor="middle" fill="#94a3b8" font-size="8" font-family="JetBrains Mono, monospace">AT24C32</text>
+
+          <!-- 4-Pin Left-Edge Header Block on DS3231 -->
+          <rect x="1102" y="564" width="88" height="164" rx="6" fill="#04382a" stroke="#10b981" stroke-width="1" />
+
+          <!-- DS3231 Pins: GND, VCC, SDA, SCL (y = 588, 628, 668, 708) -->
+          <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">
+            <!-- Pin 1: GND -->
+            <circle cx="1104" cy="588" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="592" fill="#cbd5e1">GND</text>
+
+            <!-- Pin 2: VCC -->
+            <circle cx="1104" cy="628" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="632" fill="#fca5a5">VCC (3.3V)</text>
+
+            <!-- Pin 3: SDA -->
+            <circle cx="1104" cy="668" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="672" fill="#6ee7b7">SDA</text>
+
+            <!-- Pin 4: SCL -->
+            <circle cx="1104" cy="708" r="5" fill="url(#goldPin)" stroke="#0f172a" stroke-width="1.5" />
+            <text x="1118" y="712" fill="#6ee7b7">SCL</text>
+          </g>
+        </g>
+
+        <!-- ===================================================================== -->
+        <!-- LAYER 4: MANHATTAN ORTHOGONAL WIRING & SIGNAL PILLS (ALL 17 WIRES)    -->
+        <!-- ===================================================================== -->
+        <g id="layer-wires">
+
+          <!-- ==================== 1. VSPI BUS (RC522 <-> ESP32) ==================== -->
+          <!-- Color: Sky Blue (#0284c7 / #0ea5e9) -->
+
+          <!-- WIRE 1: RC522 SDA/SS (280, 306) -> ESP32 GPIO 5 (842, 540) -->
+          <g class="wire-group" data-bus="VSPI" data-id="VSPI_CS"
+             data-title="RC522 SDA/SS ⇄ ESP32 GPIO 5"
+             data-detail="VSPI Chip Select (SS) • Active-LOW • 3.3V Logic • MFRC522 rfid(5, 22)">
+            <path class="wire-casing" stroke-width="7" d="M 280 306 H 460 V 104 H 910 V 540 H 842" />
+            <path class="wire-path" stroke="#0284c7" stroke-width="3.2" d="M 280 306 H 460 V 104 H 910 V 540 H 842" />
+            <g transform="translate(460, 104)">
+              <rect x="-66" y="-11" width="132" height="22" rx="11" fill="var(--pill-bg)" stroke="#0284c7" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#0284c7" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 5 (VSPI SS)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 2: RC522 SCK (280, 346) -> ESP32 GPIO 18 (842, 500) -->
+          <g class="wire-group" data-bus="VSPI" data-id="VSPI_SCK"
+             data-title="RC522 SCK ⇄ ESP32 GPIO 18"
+             data-detail="VSPI Serial Clock • 3.3V Logic • SPI.begin(18, 19, 23)">
+            <path class="wire-casing" stroke-width="7" d="M 280 346 H 442 V 120 H 894 V 500 H 842" />
+            <path class="wire-path" stroke="#0284c7" stroke-width="3.2" d="M 280 346 H 442 V 120 H 894 V 500 H 842" />
+            <g transform="translate(362, 346)">
+              <rect x="-68" y="-11" width="136" height="22" rx="11" fill="var(--pill-bg)" stroke="#0284c7" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#0284c7" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 18 (VSPI SCK)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 3: RC522 MOSI (280, 386) -> ESP32 GPIO 23 (842, 340) -->
+          <g class="wire-group" data-bus="VSPI" data-id="VSPI_MOSI"
+             data-title="RC522 MOSI ⇄ ESP32 GPIO 23"
+             data-detail="VSPI Master Out Slave In • 3.3V Logic • SPI.begin(18, 19, 23)">
+            <path class="wire-casing" stroke-width="7" d="M 280 386 H 424 V 772 H 926 V 340 H 842" />
+            <path class="wire-path" stroke="#0ea5e9" stroke-width="3.2" d="M 280 386 H 424 V 772 H 926 V 340 H 842" />
+            <g transform="translate(352, 386)">
+              <rect x="-70" y="-11" width="140" height="22" rx="11" fill="var(--pill-bg)" stroke="#0ea5e9" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#0284c7" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 23 (VSPI MOSI)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 4: RC522 MISO (280, 426) -> ESP32 GPIO 19 (842, 460) -->
+          <g class="wire-group" data-bus="VSPI" data-id="VSPI_MISO"
+             data-title="RC522 MISO ⇄ ESP32 GPIO 19"
+             data-detail="VSPI Master In Slave Out (Isolated from SD MISO!) • SPI.begin(18, 19, 23)">
+            <path class="wire-casing" stroke-width="7" d="M 280 426 H 406 V 788 H 910 V 460 H 842" />
+            <path class="wire-path" stroke="#0ea5e9" stroke-width="3.2" d="M 280 426 H 406 V 788 H 910 V 460 H 842" />
+            <g transform="translate(690, 788)">
+              <rect x="-72" y="-11" width="144" height="22" rx="11" fill="var(--pill-bg)" stroke="#0ea5e9" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#0284c7" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 19 (VSPI MISO)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 5: RC522 RST (280, 546) -> ESP32 GPIO 22 (842, 380) -->
+          <g class="wire-group" data-bus="VSPI" data-id="VSPI_RST"
+             data-title="RC522 RST ⇄ ESP32 GPIO 22"
+             data-detail="RC522 Hardware Reset Pin • 3.3V Logic • MFRC522 rfid(5, 22)">
+            <path class="wire-casing" stroke-width="7" d="M 280 546 H 388 V 804 H 942 V 380 H 842" />
+            <path class="wire-path" stroke="#0284c7" stroke-width="3.2" d="M 280 546 H 388 V 804 H 942 V 380 H 842" />
+            <g transform="translate(690, 804)">
+              <rect x="-68" y="-11" width="136" height="22" rx="11" fill="var(--pill-bg)" stroke="#0284c7" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#0284c7" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 22 (RC522 RST)</text>
+            </g>
+          </g>
+
+          <!-- ==================== 2. HSPI BUS (MICROSD <-> ESP32) ==================== -->
+          <!-- Color: Purple (#9333ea / #a855f7) -->
+
+          <!-- WIRE 6: MicroSD MISO (1104, 280) -> ESP32 GPIO 27 (558, 420) -->
+          <g class="wire-group" data-bus="HSPI" data-id="HSPI_MISO"
+             data-title="MicroSD MISO ⇄ ESP32 GPIO 27"
+             data-detail="HSPI Master In Slave Out (Dedicated SD Bus) • sdSPI.begin(14, 27, 13, 4)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 280 H 974 V 136 H 494 V 420 H 558" />
+            <path class="wire-path" stroke="#9333ea" stroke-width="3.2" d="M 1104 280 H 974 V 136 H 494 V 420 H 558" />
+            <g transform="translate(1038, 280)">
+              <rect x="-62" y="-11" width="124" height="22" rx="11" fill="var(--pill-bg)" stroke="#9333ea" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#9333ea" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 27 (HSPI MISO)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 7: MicroSD MOSI (1104, 316) -> ESP32 GPIO 13 (558, 340) -->
+          <g class="wire-group" data-bus="HSPI" data-id="HSPI_MOSI"
+             data-title="MicroSD MOSI ⇄ ESP32 GPIO 13"
+             data-detail="HSPI Master Out Slave In • 3.3V Logic • sdSPI.begin(14, 27, 13, 4)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 316 H 990 V 152 H 510 V 340 H 558" />
+            <path class="wire-path" stroke="#a855f7" stroke-width="3.2" d="M 1104 316 H 990 V 152 H 510 V 340 H 558" />
+            <g transform="translate(1038, 316)">
+              <rect x="-62" y="-11" width="124" height="22" rx="11" fill="var(--pill-bg)" stroke="#a855f7" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#9333ea" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 13 (HSPI MOSI)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 8: MicroSD SCK (1104, 352) -> ESP32 GPIO 14 (558, 380) -->
+          <g class="wire-group" data-bus="HSPI" data-id="HSPI_SCK"
+             data-title="MicroSD SCK ⇄ ESP32 GPIO 14"
+             data-detail="HSPI Serial Clock • 3.3V Logic • sdSPI.begin(14, 27, 13, 4)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 352 H 1006 V 168 H 524 V 380 H 558" />
+            <path class="wire-path" stroke="#9333ea" stroke-width="3.2" d="M 1104 352 H 1006 V 168 H 524 V 380 H 558" />
+            <g transform="translate(1038, 352)">
+              <rect x="-60" y="-11" width="120" height="22" rx="11" fill="var(--pill-bg)" stroke="#9333ea" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#9333ea" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 14 (HSPI SCK)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 9: MicroSD CS (1104, 388) -> ESP32 GPIO 4 (842, 620) -->
+          <g class="wire-group" data-bus="HSPI" data-id="HSPI_CS"
+             data-title="MicroSD CS ⇄ ESP32 GPIO 4"
+             data-detail="HSPI Chip Select (SD_CS_PIN = 4) • Isolated from RC522 SS (GPIO 5)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 388 H 962 V 620 H 842" />
+            <path class="wire-path" stroke="#7e22ce" stroke-width="3.2" d="M 1104 388 H 962 V 620 H 842" />
+            <g transform="translate(1034, 388)">
+              <rect x="-58" y="-11" width="116" height="22" rx="11" fill="var(--pill-bg)" stroke="#7e22ce" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#7e22ce" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 4 (HSPI CS)</text>
+            </g>
+          </g>
+
+          <!-- ==================== 3. I2C BUS (DS3231 <-> ESP32) ===================== -->
+          <!-- Color: Emerald Green (#059669 / #10b981) -->
+
+          <!-- WIRE 10: DS3231 SDA (1104, 668) -> ESP32 GPIO 21 (842, 420) -->
+          <g class="wire-group" data-bus="I2C" data-id="I2C_SDA"
+             data-title="DS3231 SDA ⇄ ESP32 GPIO 21"
+             data-detail="I2C Serial Data • 3.3V Logic • Wire.begin(21, 26)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 668 H 982 V 420 H 842" />
+            <path class="wire-path" stroke="#059669" stroke-width="3.2" d="M 1104 668 H 982 V 420 H 842" />
+            <g transform="translate(1038, 668)">
+              <rect x="-60" y="-11" width="120" height="22" rx="11" fill="var(--pill-bg)" stroke="#059669" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#059669" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 21 (I2C SDA)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 11: DS3231 SCL (1104, 708) -> ESP32 GPIO 26 (558, 460) -->
+          <g class="wire-group" data-bus="I2C" data-id="I2C_SCL"
+             data-title="DS3231 SCL ⇄ ESP32 GPIO 26"
+             data-detail="I2C Serial Clock • 3.3V Logic • Wire.begin(21, 26)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 708 H 1002 V 820 H 478 V 460 H 558" />
+            <path class="wire-path" stroke="#10b981" stroke-width="3.2" d="M 1104 708 H 1002 V 820 H 478 V 460 H 558" />
+            <g transform="translate(1038, 708)">
+              <rect x="-60" y="-11" width="120" height="22" rx="11" fill="var(--pill-bg)" stroke="#10b981" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#059669" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">GPIO 26 (I2C SCL)</text>
+            </g>
+          </g>
+
+          <!-- ==================== 4. POWER RAILS (3.3V & VIN/5V) =================== -->
+
+          <!-- WIRE 12: RC522 3.3V (280, 586) -> ESP32 Left 3V3 (558, 260) -->
+          <g class="wire-group" data-bus="POWER" data-id="PWR_RC522_3V3"
+             data-title="RC522 3.3V ← ESP32 3V3"
+             data-detail="Regulated 3.3V Supply • CRITICAL: Do NOT connect RC522 to 5V">
+            <path class="wire-casing" stroke-width="7" d="M 280 586 H 352 V 260 H 558" />
+            <path class="wire-path" stroke="#dc2626" stroke-width="3.4" d="M 280 586 H 352 V 260 H 558" />
+            <g transform="translate(352, 260)">
+              <rect x="-46" y="-11" width="92" height="22" rx="11" fill="var(--pill-bg)" stroke="#dc2626" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#dc2626" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">3.3V (3V3)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 13: DS3231 VCC (1104, 628) -> ESP32 Right 3V3 (842, 260) -->
+          <g class="wire-group" data-bus="POWER" data-id="PWR_DS3231_3V3"
+             data-title="DS3231 VCC ← ESP32 3V3"
+             data-detail="3.3V Supply keeps I2C pull-ups safely at 3.3V logic level">
+            <path class="wire-casing" stroke-width="7" d="M 1104 628 H 1022 V 260 H 842" />
+            <path class="wire-path" stroke="#dc2626" stroke-width="3.4" d="M 1104 628 H 1022 V 260 H 842" />
+            <g transform="translate(1038, 628)">
+              <rect x="-48" y="-11" width="96" height="22" rx="11" fill="var(--pill-bg)" stroke="#dc2626" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#dc2626" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">3.3V (3V3)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 14: MicroSD VCC (1104, 244) -> ESP32 VIN / 5V (558, 660) -->
+          <g class="wire-group" data-bus="POWER" data-id="PWR_SD_5V"
+             data-title="MicroSD VCC ← ESP32 VIN / 5V"
+             data-detail="5V Input for MicroSD Breakout w/ onboard 3.3V LDO (Use 3.3V if bare module)">
+            <path class="wire-casing" stroke-width="7" d="M 1104 244 H 1044 V 838 H 458 V 660 H 558" />
+            <path class="wire-path" stroke="#ea580c" stroke-width="3.4" d="M 1104 244 H 1044 V 838 H 458 V 660 H 558" />
+            <g transform="translate(700, 838)">
+              <rect x="-112" y="-11" width="224" height="22" rx="11" fill="var(--pill-bg)" stroke="#ea580c" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="#ea580c" font-size="9.5" font-weight="700" font-family="JetBrains Mono, monospace">VIN / 5V (5V-Tolerant SD Breakout)</text>
+            </g>
+          </g>
+
+          <!-- ==================== 5. COMMON GROUND (STAR GROUND) =================== -->
+
+          <!-- WIRE 15: RC522 GND (280, 506) -> ESP32 Left GND (558, 300) -->
+          <g class="wire-group" data-bus="GND" data-id="GND_RC522"
+             data-title="RC522 GND — ESP32 GND"
+             data-detail="Common Ground Reference (All 3 peripherals share ESP32 GND)">
+            <path class="wire-casing" stroke-width="7" d="M 280 506 H 370 V 300 H 558" />
+            <path class="wire-path" stroke="#334155" stroke-width="3.6" d="M 280 506 H 370 V 300 H 558" />
+            <g transform="translate(370, 506)">
+              <rect x="-44" y="-11" width="88" height="22" rx="11" fill="var(--pill-bg)" stroke="#475569" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="var(--text-main)" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GND (COM)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 16: MicroSD GND (1104, 208) -> ESP32 Right GND (842, 300) -->
+          <g class="wire-group" data-bus="GND" data-id="GND_MICROSD"
+             data-title="MicroSD GND — ESP32 GND"
+             data-detail="Common Ground Reference for HSPI MicroSD Module">
+            <path class="wire-casing" stroke-width="7" d="M 1104 208 H 1062 V 300 H 842" />
+            <path class="wire-path" stroke="#334155" stroke-width="3.6" d="M 1104 208 H 1062 V 300 H 842" />
+            <g transform="translate(1038, 208)">
+              <rect x="-44" y="-11" width="88" height="22" rx="11" fill="var(--pill-bg)" stroke="#475569" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="var(--text-main)" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GND (COM)</text>
+            </g>
+          </g>
+
+          <!-- WIRE 17: DS3231 GND (1104, 588) -> ESP32 Right Bottom GND (842, 660) -->
+          <g class="wire-group" data-bus="GND" data-id="GND_DS3231"
+             data-title="DS3231 GND — ESP32 GND"
+             data-detail="Common Ground Reference for I2C DS3231 RTC Module">
+            <path class="wire-casing" stroke-width="7" d="M 1104 588 H 1062 V 660 H 842" />
+            <path class="wire-path" stroke="#334155" stroke-width="3.6" d="M 1104 588 H 1062 V 660 H 842" />
+            <g transform="translate(1038, 588)">
+              <rect x="-44" y="-11" width="88" height="22" rx="11" fill="var(--pill-bg)" stroke="#475569" stroke-width="1.5" />
+              <text x="0" y="3.5" text-anchor="middle" fill="var(--text-main)" font-size="10" font-weight="700" font-family="JetBrains Mono, monospace">GND (COM)</text>
+            </g>
+          </g>
+
+        </g>
+
+        <!-- Bottom Corner Engineering Note Strip -->
+        <g id="layer-footer-note">
+          <text x="24" y="866" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">
+            NOTES: 1. All modules share common ESP32 GND. 2. RC522 (VSPI: 18/19/23, CS=5) &amp; MicroSD (HSPI: 14/27/13, CS=4) are hardware-isolated. 3. I2C bus operates at 3.3V logic.
+          </text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- Collapsible Pin Mapping Table & Firmware Verification Drawer -->
+    <section id="referenceDrawer" class="w-full max-w-[1440px] mt-4 rounded-xl border p-4 sm:p-6 shadow-md transition-all"
+             style="background-color: var(--panel-bg); border-color: var(--panel-border);">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b" style="border-color: var(--panel-border);">
+        <div>
+          <h2 class="text-sm sm:text-base font-bold">Verified Pin-to-Pin Wiring Matrix &amp; Firmware Bus Configuration</h2>
+          <p class="text-xs opacity-75">Synchronized with <code class="font-mono-tech px-1 py-0.5 rounded bg-slate-500/10">librarY</code> main firmware (.ino)</p>
+        </div>
+        <button id="btnCopyCode"
+                class="px-3 py-1.5 rounded-lg text-xs font-mono-tech font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition">
+          Copy C++ Bus Setup
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+        <!-- Table 1: RC522 VSPI -->
+        <div class="rounded-lg border overflow-hidden" style="border-color: var(--panel-border);">
+          <div class="px-3 py-2 bg-sky-600/15 border-b flex items-center justify-between" style="border-color: var(--panel-border);">
+            <span class="text-xs font-bold text-sky-600 dark:text-sky-400">1. RC522 NFC Reader (VSPI)</span>
+            <span class="text-[10px] font-mono-tech px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-700 dark:text-sky-300">3.3V ONLY</span>
+          </div>
+          <table class="w-full text-xs font-mono-tech">
+            <thead class="opacity-70 border-b" style="border-color: var(--panel-border);">
+              <tr><th class="text-left px-3 py-1.5">RC522 Pin</th><th class="text-left px-3 py-1.5">ESP32 Pin</th><th class="text-left px-3 py-1.5">Signal</th></tr>
+            </thead>
+            <tbody class="divide-y" style="border-color: var(--panel-border);">
+              <tr><td class="px-3 py-1.5">SDA / SS</td><td class="px-3 py-1.5 font-bold text-sky-600 dark:text-sky-400">GPIO 5</td><td class="px-3 py-1.5">VSPI CS</td></tr>
+              <tr><td class="px-3 py-1.5">SCK</td><td class="px-3 py-1.5 font-bold text-sky-600 dark:text-sky-400">GPIO 18</td><td class="px-3 py-1.5">VSPI SCK</td></tr>
+              <tr><td class="px-3 py-1.5">MOSI</td><td class="px-3 py-1.5 font-bold text-sky-600 dark:text-sky-400">GPIO 23</td><td class="px-3 py-1.5">VSPI MOSI</td></tr>
+              <tr><td class="px-3 py-1.5">MISO</td><td class="px-3 py-1.5 font-bold text-sky-600 dark:text-sky-400">GPIO 19</td><td class="px-3 py-1.5">VSPI MISO</td></tr>
+              <tr><td class="px-3 py-1.5">RST</td><td class="px-3 py-1.5 font-bold text-sky-600 dark:text-sky-400">GPIO 22</td><td class="px-3 py-1.5">Reset</td></tr>
+              <tr><td class="px-3 py-1.5">3.3V</td><td class="px-3 py-1.5 font-bold text-red-500">3V3</td><td class="px-3 py-1.5">Power</td></tr>
+              <tr><td class="px-3 py-1.5">GND</td><td class="px-3 py-1.5 font-bold">GND</td><td class="px-3 py-1.5">Ground</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Table 2: MicroSD HSPI -->
+        <div class="rounded-lg border overflow-hidden" style="border-color: var(--panel-border);">
+          <div class="px-3 py-2 bg-purple-600/15 border-b flex items-center justify-between" style="border-color: var(--panel-border);">
+            <span class="text-xs font-bold text-purple-600 dark:text-purple-400">2. MicroSD Module (HSPI)</span>
+            <span class="text-[10px] font-mono-tech px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-700 dark:text-purple-300">SEPARATE SPI</span>
+          </div>
+          <table class="w-full text-xs font-mono-tech">
+            <thead class="opacity-70 border-b" style="border-color: var(--panel-border);">
+              <tr><th class="text-left px-3 py-1.5">MicroSD</th><th class="text-left px-3 py-1.5">ESP32 Pin</th><th class="text-left px-3 py-1.5">Signal</th></tr>
+            </thead>
+            <tbody class="divide-y" style="border-color: var(--panel-border);">
+              <tr><td class="px-3 py-1.5">CS</td><td class="px-3 py-1.5 font-bold text-purple-600 dark:text-purple-400">GPIO 4</td><td class="px-3 py-1.5">HSPI CS</td></tr>
+              <tr><td class="px-3 py-1.5">SCK</td><td class="px-3 py-1.5 font-bold text-purple-600 dark:text-purple-400">GPIO 14</td><td class="px-3 py-1.5">HSPI SCK</td></tr>
+              <tr><td class="px-3 py-1.5">MOSI</td><td class="px-3 py-1.5 font-bold text-purple-600 dark:text-purple-400">GPIO 13</td><td class="px-3 py-1.5">HSPI MOSI</td></tr>
+              <tr><td class="px-3 py-1.5">MISO</td><td class="px-3 py-1.5 font-bold text-purple-600 dark:text-purple-400">GPIO 27</td><td class="px-3 py-1.5">HSPI MISO</td></tr>
+              <tr><td class="px-3 py-1.5">VCC</td><td class="px-3 py-1.5 font-bold text-orange-500">VIN / 5V*</td><td class="px-3 py-1.5">5V Breakout</td></tr>
+              <tr><td class="px-3 py-1.5">GND</td><td class="px-3 py-1.5 font-bold">GND</td><td class="px-3 py-1.5">Ground</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Table 3: DS3231 I2C + Firmware Snippet -->
+        <div class="flex flex-col gap-3">
+          <div class="rounded-lg border overflow-hidden" style="border-color: var(--panel-border);">
+            <div class="px-3 py-2 bg-emerald-600/15 border-b flex items-center justify-between" style="border-color: var(--panel-border);">
+              <span class="text-xs font-bold text-emerald-600 dark:text-emerald-400">3. DS3231 RTC (I2C)</span>
+              <span class="text-[10px] font-mono-tech px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">3.3V I2C</span>
+            </div>
+            <table class="w-full text-xs font-mono-tech">
+              <thead class="opacity-70 border-b" style="border-color: var(--panel-border);">
+                <tr><th class="text-left px-3 py-1.5">DS3231</th><th class="text-left px-3 py-1.5">ESP32 Pin</th><th class="text-left px-3 py-1.5">Signal</th></tr>
+              </thead>
+              <tbody class="divide-y" style="border-color: var(--panel-border);">
+                <tr><td class="px-3 py-1.5">SDA</td><td class="px-3 py-1.5 font-bold text-emerald-600 dark:text-emerald-400">GPIO 21</td><td class="px-3 py-1.5">I2C Data</td></tr>
+                <tr><td class="px-3 py-1.5">SCL</td><td class="px-3 py-1.5 font-bold text-emerald-600 dark:text-emerald-400">GPIO 26</td><td class="px-3 py-1.5">I2C Clock</td></tr>
+                <tr><td class="px-3 py-1.5">VCC</td><td class="px-3 py-1.5 font-bold text-red-500">3.3V</td><td class="px-3 py-1.5">Power</td></tr>
+                <tr><td class="px-3 py-1.5">GND</td><td class="px-3 py-1.5 font-bold">GND</td><td class="px-3 py-1.5">Ground</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- C++ Firmware Match Box -->
+          <div class="rounded-lg border p-3 font-mono-tech text-[11px] leading-relaxed"
+               style="background-color: var(--bg-canvas); border-color: var(--panel-border);">
+            <div class="text-[10px] font-bold uppercase tracking-wider opacity-60 mb-1">Firmware Initialization (.ino)</div>
+            <pre id="cppSnippet" class="overflow-x-auto text-sky-600 dark:text-sky-400">SPIClass sdSPI(HSPI);
+SPI.begin(18, 19, 23);         // RC522 VSPI
+sdSPI.begin(14, 27, 13, 4);    // MicroSD HSPI
+Wire.begin(21, 26);            // DS3231 I2C</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast Message Box (Replaces alert) -->
+  <div id="toastBox" class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-mono-tech shadow-xl border border-slate-700 opacity-0 pointer-events-none transition-opacity duration-200">
+    Copied firmware initialization snippet!
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const body = document.body;
+      const btnThemeToggle = document.getElementById('btnThemeToggle');
+      const themeIcon = document.getElementById('themeIcon');
+      const themeLabel = document.getElementById('themeLabel');
+
+      // Theme Switcher (Crisp Light Schematic vs Dark Blueprint)
+      btnThemeToggle.addEventListener('click', () => {
+        const isDark = body.classList.toggle('dark-blueprint');
+        themeIcon.textContent = isDark ? '☀️' : '🌙';
+        themeLabel.textContent = isDark ? 'Light Print Mode' : 'Dark Blueprint';
+      });
+
+      // Zoom Controls
+      const svgEl = document.getElementById('schematicSvg');
+      const zoomReadout = document.getElementById('zoomReadout');
+      let currentZoom = 100;
+
+      function applyZoom(val) {
+        currentZoom = Math.min(180, Math.max(70, val));
+        svgEl.style.width = currentZoom + '%';
+        zoomReadout.textContent = currentZoom + '%';
+      }
+
+      document.getElementById('btnZoomIn').addEventListener('click', () => applyZoom(currentZoom + 15));
+      document.getElementById('btnZoomOut').addEventListener('click', () => applyZoom(currentZoom - 15));
+      document.getElementById('btnZoomReset').addEventListener('click', () => applyZoom(100));
+
+      // Toggle Reference Table Drawer
+      const btnToggleRef = document.getElementById('btnToggleRef');
+      const referenceDrawer = document.getElementById('referenceDrawer');
+      btnToggleRef.addEventListener('click', () => {
+        referenceDrawer.classList.toggle('hidden');
+        if (!referenceDrawer.classList.contains('hidden')) {
+          referenceDrawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+
+      // Interactive Bus Filtering & Wire Inspection
+      const wireGroups = document.querySelectorAll('.wire-group');
+      const busBtns = document.querySelectorAll('.bus-btn');
+      const inspBadge = document.getElementById('inspBadge');
+      const inspRoute = document.getElementById('inspRoute');
+      const inspMeta = document.getElementById('inspMeta');
+
+      let activeBus = 'ALL';
+      let selectedWireId = null;
+
+      function updateWireVisibility() {
+        wireGroups.forEach(group => {
+          const bus = group.getAttribute('data-bus');
+          const id = group.getAttribute('data-id');
+
+          const matchesBus = (activeBus === 'ALL' || bus === activeBus);
+          const matchesSelected = (!selectedWireId || id === selectedWireId);
+
+          if (matchesBus && matchesSelected) {
+            group.classList.remove('is-dimmed');
+          } else {
+            group.classList.add('is-dimmed');
+          }
+
+          if (selectedWireId && id === selectedWireId) {
+            group.classList.add('is-selected');
+          } else {
+            group.classList.remove('is-selected');
+          }
+        });
+      }
+
+      busBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeBus = btn.getAttribute('data-bus');
+          selectedWireId = null;
+
+          busBtns.forEach(b => {
+            b.classList.remove('bg-slate-800', 'text-white', 'border-slate-700');
+          });
+          btn.classList.add('bg-slate-800', 'text-white', 'border-slate-700');
+
+          inspBadge.textContent = activeBus === 'ALL' ? 'ALL BUSES' : activeBus;
+          inspRoute.textContent = activeBus === 'ALL'
+            ? 'Showing all 17 verified hardware connections'
+            : `Filtered view: ${activeBus} bus connections highlighted`;
+          updateWireVisibility();
+        });
+      });
+
+      wireGroups.forEach(group => {
+        const inspect = () => {
+          const bus = group.getAttribute('data-bus');
+          const title = group.getAttribute('data-title');
+          const detail = group.getAttribute('data-detail');
+          inspBadge.textContent = bus;
+          inspRoute.textContent = title;
+          inspMeta.textContent = detail;
+        };
+
+        group.addEventListener('mouseenter', inspect);
+
+        group.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = group.getAttribute('data-id');
+          selectedWireId = (selectedWireId === id) ? null : id;
+          inspect();
+          updateWireVisibility();
+        });
+      });
+
+      // Clicking empty canvas clears single-wire lock
+      svgEl.addEventListener('click', () => {
+        if (selectedWireId) {
+          selectedWireId = null;
+          updateWireVisibility();
+        }
+      });
+
+      // Safe Clipboard Copy
+      const btnCopyCode = document.getElementById('btnCopyCode');
+      const cppSnippet = document.getElementById('cppSnippet');
+      const toastBox = document.getElementById('toastBox');
+
+      btnCopyCode.addEventListener('click', () => {
+        const tempArea = document.createElement('textarea');
+        tempArea.value = cppSnippet.textContent;
+        document.body.appendChild(tempArea);
+        tempArea.select();
+        try {
+          document.execCommand('copy');
+          toastBox.style.opacity = '1';
+          setTimeout(() => { toastBox.style.opacity = '0'; }, 2400);
+        } catch (err) {
+          console.error('Copy failed', err);
+        }
+        document.body.removeChild(tempArea);
+      });
+    });
+  </script>
+</body>
+</html>
