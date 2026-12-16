@@ -4615,7 +4615,7 @@ class LibraryRegisterApp(ctk.CTk):
     def _schedule_auto_sync(self) -> None:
         self._cancel_sync_timer()
         if self.connection is not None and self.protocol_client is not None:
-            self._sync_timer = self.after(60_000, self._auto_sync)
+            self._sync_timer = self.after(10_000, self._auto_sync)
 
     def _auto_sync(self) -> None:
         """Only use a reader that staff already connected. Never queue missed ticks."""
