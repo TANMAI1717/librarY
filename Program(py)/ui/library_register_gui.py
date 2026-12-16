@@ -612,7 +612,7 @@ class Fonts:
     """Text styles: body 13, callout 12, footnote 11."""
 
     def __init__(self) -> None:
-        self.window_title = _font(15, "semibold")
+        self.window_title = _font(20, "bold")
         self.pane_title = _font(17, "bold")
         self.headline = _font(13, "semibold")
         self.body = _font(13)
@@ -4084,9 +4084,16 @@ class LibraryRegisterApp(ctk.CTk):
         side.grid_columnconfigure(0, weight=1)
         side.grid_rowconfigure(6, weight=1)
 
-        Text(side, text="Library register", font=f.window_title, text_color=TOKENS["label"], anchor="w").grid(
-            row=0, column=0, padx=18, pady=(22, 14), sticky="w"
-        )
+        brand = ctk.CTkFrame(side, fg_color="transparent")
+        brand.grid(row=0, column=0, padx=18, pady=(18, 10), sticky="w")
+        try:
+            with Image.open(ICON_DIR / "app_icon-64.png") as icon:
+                logo = ctk.CTkImage(light_image=icon.copy(), size=(36, 36))
+        except OSError:
+            logo = None
+        if logo:
+            Text(brand, image=logo).grid(row=0, column=0, padx=(0, 7))
+        Text(brand, text="librarY", font=f.window_title).grid(row=0, column=1)
 
         reader = ctk.CTkFrame(side, fg_color="transparent")
         reader.grid(row=1, column=0, padx=10, sticky="ew")
