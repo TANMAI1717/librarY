@@ -38,17 +38,35 @@
     .download:hover { background: #064fad; color: white; }
     .preview { display: block; max-width: 900px; margin: auto; cursor: zoom-in; }
     .preview img { display: block; width: 100%; height: auto; border-radius: 1.8% / 2.8%; box-shadow: 0 18px 48px -15px #0b24554d, 0 0 0 1px var(--line); }
-    .wiring { position: relative; width: min(900px, 90%); margin: 1rem auto 4rem; }
-    .wiring h2 { margin: 0; letter-spacing: -.045em; font-size: clamp(1.5rem, 3vw, 2rem); }
-    .wiring .heading { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
-    .wiring a::after { content: ""; position: absolute; inset: 0; }
-    .wiring a { color: var(--blue); font-size: .94rem; font-weight: 700; }
-    .wiring a:hover { text-decoration: underline; }
-    .wiring iframe {
-      margin-top: 1rem; width: 100%; aspect-ratio: 1400 / 880; display: block; box-sizing: border-box;
-      border: 0; border-radius: 1rem; outline: 1px solid var(--line); pointer-events: none;
+    .wiring {
+      --glass: #fff; --field: #f1f5fa; --dots: #b8c7dc; --cyan: #0979bc; --violet: #8151c5; --green: #078168;
+      width: min(900px, 90%); margin: 0 auto 3rem; scroll-margin-top: 2rem;
     }
-    footer { border-top: 1px solid var(--line); color: var(--muted); flex-wrap: wrap; }
+    [data-theme="dark"] .wiring {
+      --glass: #141b25; --field: #101721; --dots: #364456; --cyan: #59c3fe; --violet: #bc9bff; --green: #54dbb5;
+    }
+    .wiring a {
+      display: block; overflow: hidden; border: 1px solid var(--line); border-radius: 1rem;
+      color: var(--text); background: var(--glass); box-shadow: 0 8px 24px -14px #081a3f33;
+    }
+    .panel-head, .panel-head h2, .panel-head span { display: flex; align-items: center; }
+    .panel-head {
+      justify-content: space-between; padding: 1.05rem 1.5rem; border-bottom: 1px solid var(--line);
+    }
+    .panel-head h2 { gap: .65rem; margin: 0; font-size: 1.12rem; letter-spacing: -.035em; }
+    .panel-head h2 svg { width: 1.4rem; height: 1.4rem; color: var(--muted); }
+    .panel-head span { gap: .45rem; font-size: .85rem; font-weight: 700; }
+    .panel-head span svg { width: 1rem; height: 1rem; }
+    .wiring a:is(:hover, :focus-visible) span { text-decoration: underline; text-underline-offset: .25rem; }
+    .reader { width: 100%; height: auto; touch-action: pan-y pinch-zoom; background: var(--field); }
+    .reader .mark { font: bold 10px monospace; letter-spacing: 1px; fill: #334052; }
+    .reader text { font: 700 16px Inter,sans-serif; text-anchor:middle; fill:var(--text); letter-spacing:-.35px }
+    .reader .signal { font: bold 15px monospace; fill:currentColor; letter-spacing:1px }
+    .reader .trace { stroke:currentColor; stroke-width:1.75; stroke-linejoin:round }
+    .reader .flow { stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-dasharray:5 270; animation:travel 5s linear infinite }
+    @keyframes travel { to {stroke-dashoffset:-275} }
+    @media (prefers-reduced-motion:reduce) { .flow{display:none} }
+    footer { max-width: 900px; border-top: 1px solid var(--line); color: var(--muted); flex-wrap: wrap; }
     @media (max-width: 600px) {
       header { gap: .4rem; }
       nav, footer { gap: .6rem; font-size: .8rem; }
@@ -56,6 +74,13 @@
       .brand img { width: 30px; height: 30px; }
       .links { flex-direction: column; gap: 1rem; margin-bottom: 2rem; }
       h1 span { display: block; }
+      .panel-head { padding: .9rem .8rem; }
+      .panel-head h2 { font-size: .94rem; gap: .35rem; }
+      .panel-head h2 svg { width: 1rem; height: 1rem; }
+      .panel-head span { font-size: .75rem; gap: .2rem; }
+      .reader { padding-block: .7rem; }
+      .reader > text { font-size: 27px; }
+      .reader .signal { font-size: 24px; }
       footer { justify-content: center; }
     }
   </style>
@@ -95,12 +120,168 @@
       </a>
     </div>
     <section class="wiring" id="wiring" aria-labelledby="wiring-title">
-      <div class="heading">
-        <h2 id="wiring-title">Reader wiring</h2>
-        <a href="Documents/librarY_Circuit_Schematic.html">Open interactive diagram &rarr;</a>
-      </div>
-      <iframe src="Documents/librarY_Circuit_Schematic.html#preview" loading="lazy" tabindex="-1"
-              title="ESP32 connections to the NFC reader, microSD card and clock"></iframe>
+      <a href="Documents/librarY_Circuit_Schematic.html" aria-labelledby="wiring-title diagram-link">
+        <div class="panel-head">
+          <h2 id="wiring-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <rect x="5" y="5" width="14" height="14" rx="3"/>
+              <rect x="9" y="9" width="6" height="6" rx="1"/>
+              <path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>
+            </svg>
+            Reader wiring
+          </h2>
+          <span id="diagram-link">Full schematic
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 19 19 5M6 5h13v13"/>
+            </svg>
+          </span>
+        </div>
+        <svg class="reader" role="img" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 388" fill="none">
+          <title>ESP32 reader connections</title>
+          <desc>The ESP32 connects to an RC522 NFC reader over VSPI, microSD storage over HSPI and a DS3231 clock over I2C.</desc>
+          <defs>
+            <linearGradient id="metal" x2=".85" y2=".6">
+              <stop stop-color="#f1f6ff"/><stop offset=".23" stop-color="#8393a7"/>
+              <stop offset=".55" stop-color="#e1e9f1"/><stop offset=".9" stop-color="#8e9da9"/>
+              <stop offset="1" stop-color="#dae4ef"/>
+            </linearGradient>
+            <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+              <circle cx="10" cy="10" r="1" fill="var(--dots)" opacity=".66"/>
+            </pattern>
+            <pattern id="pins" width="12" height="12" patternUnits="userSpaceOnUse">
+              <circle cx="6" cy="6" r="3.2" fill="#081322" stroke="#f2c77c" stroke-width="1.6"/>
+            </pattern>
+            <filter id="depth" x="-30%" y="-30%" width="160%" height="175%">
+              <feDropShadow dy="5" stdDeviation="5" flood-color="#000713" flood-opacity=".24"/>
+            </filter>
+            <g id="eye"><circle r="6" fill="#07131f" stroke="#9db6c9" stroke-width="2"/></g>
+            <linearGradient id="shine" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="128" y2="52" spreadMethod="reflect">
+              <stop stop-color="#152233" stop-opacity=".48"/>
+              <stop offset=".2" stop-color="#425470" stop-opacity=".08"/>
+              <stop offset=".32" stop-color="#aca0ff" stop-opacity=".58"/>
+              <stop offset=".42" stop-color="#64cdfd" stop-opacity=".78"/>
+              <stop offset=".5" stop-color="#8bffdc" stop-opacity=".68"/>
+              <stop offset=".56" stop-color="#fffdb2" stop-opacity=".78"/>
+              <stop offset=".64" stop-color="#ff9eae" stop-opacity=".58"/>
+              <stop offset=".73" stop-color="#e6c5ff" stop-opacity=".52"/>
+              <stop offset=".86" stop-color="white" stop-opacity=".94"/>
+              <stop offset="1" stop-color="#cbdeff" stop-opacity=".14"/>
+            </linearGradient>
+            <linearGradient id="rim" x2="0" y2="1">
+              <stop stop-color="#f7fbff"/><stop offset=".5" stop-color="#7b95aa"/><stop offset="1" stop-color="#445462"/>
+            </linearGradient>
+            <pattern id="brush" patternUnits="userSpaceOnUse" width="3" height="3">
+              <path stroke="#fff" opacity=".105" stroke-width=".65" d="M0 .5H3"/>
+              <path stroke="#142639" opacity=".07" stroke-width=".6" d="M0 2H3"/>
+            </pattern>
+            <g id="chip">
+              <path stroke="url(#metal)" stroke-width="8" stroke-dasharray="2 3" d="M-18 -13v27m36 -27v27M-13 -18h27m-27 36h27"/>
+              <rect x="-16" y="-16" width="32" height="32" rx="2" fill="#090f17" stroke="#687584"/>
+              <rect x="-14" y="-14" width="28" height="28" rx="2" fill="#202630"/>
+              <circle cx="-10" cy="-10" r="1.7" fill="#070c12"/>
+              <path stroke="#747f8a" stroke-width="1" d="M-7 -2H7M-7 2H4"/>
+            </g>
+            <g id="cap">
+              <rect width="12" height="5" rx="1" fill="url(#metal)"/>
+              <rect width="12" height="5" rx="1" fill="url(#brush)"/>
+              <path fill="#a58a65" d="M3 0h6v5H3z"/>
+            </g>
+          </defs>
+          <rect width="900" height="388" fill="url(#dots)"/>
+          <path d="M24 34V24h10m832 0h10v10M24 354v10h10m832 0h10v-10" stroke="var(--dots)" stroke-width="1.5"/>
+          <g style="color:var(--cyan)">
+            <path class="trace" d="M210 147h46l35 35h101M210 159h40l35 35h107M210 171h34l35 35h115M210 183h28l35 35h125"/>
+            <path class="flow" d="M210 159h40l35 35h100"/>
+            <text class="signal" x="303" y="126">VSPI</text>
+          </g>
+          <g style="color:var(--violet)">
+            <path class="trace" d="M510 134h51l54 -54h96M510 146h57l54 -54h90M510 158h63l54 -54h84M510 170h69l54 -54h78"/>
+            <path class="flow" d="M510 146h57l54 -54h90"/>
+            <text class="signal" x="617" y="176">HSPI</text>
+          </g>
+          <g style="color:var(--green)">
+            <path class="trace" d="M510 218h65l54 54h82M510 230h59l54 54h88"/>
+            <path class="flow" d="M510 230h59l54 54h88"/>
+            <text class="signal" x="614" y="233">I²C</text>
+          </g>
+          <g class="module" filter="url(#depth)">
+            <rect x="68" y="76" width="154" height="202" rx="11" fill="#103960" stroke="#2e699a" stroke-width="2"/>
+            <rect x="100" y="108" width="72" height="138" rx="6" fill="#041f47" opacity=".46"/>
+            <g stroke="#75bce1" stroke-width="1.6">
+              <rect x="80" y="88" width="112" height="178" rx="15"/>
+              <rect x="86" y="94" width="100" height="166" rx="12"/>
+              <rect x="92" y="100" width="88" height="154" rx="10"/>
+              <rect x="98" y="106" width="76" height="142" rx="8"/>
+            </g>
+            <path stroke="#fff" stroke-width="4" stroke-linecap="round" d="M130 184q12 -12 24 0m-31 -8q19 -19 38 0m-45 -8q26 -26 52 0" transform="translate(-6 -30)"/>
+            <circle cx="136" cy="162" r="3" fill="#d1eeff"/>
+            <path stroke="#407695" d="M106 148v43l16 16m-10 -56v32l20 20m34 -55v43l-16 16m10 -56v32l-20 20"/>
+            <use href="#chip" transform="translate(136 205) rotate(45)"/>
+            <use href="#cap" x="111" y="235"/><use href="#cap" x="129" y="235"/><use href="#cap" x="147" y="235"/>
+            <use href="#eye" x="207" y="94"/><use href="#eye" x="207" y="260"/>
+            <rect x="200" y="128" width="15" height="99" rx="3" fill="#0b2339"/>
+            <rect x="204" y="132" width="12" height="96" fill="url(#pins)"/>
+          </g>
+          <text x="145" y="314">NFC reader</text>
+          <g class="module" filter="url(#depth)">
+            <rect x="378" y="52" width="144" height="250" rx="10" fill="#18232b" stroke="#455668" stroke-width="2"/>
+            <path stroke="#44515a" stroke-width="1.2" d="M394 186h7l14 14h17l14 14m-52 -40h9l16 21h16l16 16m54 -25h-8l-17 17h-8l-10 10m43 -39h-6l-19 23h-12l-10 10m-64 44h18l12 -12h15m-45 18h20l12 -12h15m65 12h-18l-16 -16h-14m48 23h-20l-16 -16h-14m-12 -8v42m7 -42v42m7 -42v42"/>
+            <path stroke="#ccb999" stroke-width="5" stroke-dasharray="3 3" d="M405 98v93m90 -93v93m-84 1h78"/>
+            <rect x="384" y="60" width="12" height="228" fill="url(#pins)"/>
+            <rect x="504" y="60" width="12" height="228" fill="url(#pins)"/>
+            <rect x="407" y="45" width="86" height="145" rx="4" fill="#112a30" stroke="#5c8180"/>
+            <path stroke="#eac384" stroke-width="3" d="M416 86V56h10v19h10V56h10v19h10V56h10v19h10V56h9v30"/>
+            <g class="surface">
+              <rect x="406" y="90" width="88" height="101" rx="4" fill="url(#metal)" stroke="url(#rim)" stroke-width="2"/>
+              <rect x="406" y="90" width="88" height="101" rx="4" fill="url(#shine)"/>
+              <rect x="406" y="90" width="88" height="101" rx="4" fill="url(#brush)"/>
+              <text x="450" y="141" style="font:bold 19px monospace;fill:#202c38">ESP32</text>
+              <text class="mark" x="450" y="156">WROOM</text>
+              <path d="M418 100h64M418 181h64" stroke="#35475b" opacity=".4"/>
+            </g>
+            <use href="#chip" transform="translate(450 230) rotate(45) scale(.9)"/>
+            <use href="#cap" x="406" y="206"/><use href="#cap" x="406" y="216"/>
+            <use href="#cap" x="481" y="224"/><use href="#cap" x="481" y="234"/>
+            <use href="#cap" x="432" y="264"/><use href="#cap" x="455" y="264"/>
+            <circle cx="485" cy="207" r="8" fill="#27ffaf" opacity=".2"/>
+            <circle cx="485" cy="207" r="4" fill="#64ffc7"/>
+            <rect x="428" y="276" width="44" height="31" rx="5" fill="url(#metal)"/>
+            <rect x="428" y="276" width="44" height="31" rx="5" fill="url(#shine)"/>
+            <rect x="428" y="276" width="44" height="31" rx="5" fill="url(#brush)"/>
+            <rect x="432" y="298" width="36" height="6" rx="3" fill="#0b1527"/>
+            <use href="#eye" x="410" y="277"/><use href="#eye" x="490" y="277"/>
+          </g>
+          <text x="450" y="345">ESP32</text>
+          <g class="module" filter="url(#depth)">
+            <rect x="691" y="49" width="140" height="94" rx="9" fill="#302c50" stroke="#635986" stroke-width="2"/>
+            <rect x="696" y="60" width="12" height="72" fill="url(#pins)"/>
+            <use href="#cap" x="723" y="62"/><use href="#cap" x="723" y="124"/>
+            <use href="#chip" transform="translate(734 96) scale(.7)"/>
+            <path fill="#182031" d="M790 68h53v56h-53z"/>
+            <g class="surface">
+              <path d="M757 59h68v74h-68l-6 -9V68z" fill="url(#metal)"/>
+              <path d="M757 59h68v74h-68l-6 -9V68z" fill="url(#shine)"/>
+              <path d="M757 59h68v74h-68l-6 -9V68z" fill="url(#brush)"/>
+              <path d="M764 68h10v7h-10zm0 49h10v7h-10zm43 -50v58" stroke="#4d5761" stroke-width="2"/>
+            </g>
+          </g>
+          <g class="module" filter="url(#depth)">
+            <rect x="691" y="224" width="140" height="94" rx="9" fill="#103e3b" stroke="#277669" stroke-width="2"/>
+            <rect x="696" y="240" width="12" height="60" fill="url(#pins)"/>
+            <use href="#cap" x="723" y="236"/><use href="#cap" x="723" y="298"/>
+            <use href="#chip" transform="translate(735 270) scale(.72)"/>
+            <g class="surface">
+              <circle cx="791" cy="271" r="33" fill="url(#metal)" stroke="#143336" stroke-width="5"/>
+              <circle cx="791" cy="271" r="31" transform="rotate(68 791 271)" fill="url(#shine)"/>
+              <circle cx="791" cy="271" r="31" fill="url(#brush)"/>
+              <circle cx="791" cy="271" r="27" stroke="#667486" stroke-width="1.2"/>
+              <path d="M781 271h20m-10 -10v20" stroke="#273447" stroke-width="3"/>
+            </g>
+          </g>
+          <text x="761" y="174">microSD</text>
+          <text x="761" y="350">Clock</text>
+        </svg>
+      </a>
     </section>
   </main>
   <footer>
@@ -111,15 +292,8 @@
     const toggle = document.querySelector('button');
     const preview = document.querySelector('.preview');
     const system = matchMedia('(prefers-color-scheme: dark)');
-    const wiring = document.querySelector('.wiring iframe');
-    function syncDiagramTheme() {
-      const dark = document.documentElement.dataset.theme === 'dark';
-      wiring.contentDocument?.body?.classList.toggle('dark-blueprint', dark);
-    }
-    wiring.addEventListener('load', syncDiagramTheme);
     function setDark(dark) {
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-      syncDiagramTheme();
       toggle.setAttribute('aria-pressed', String(dark));
       preview.querySelector('source').media = dark ? 'all' : 'not all';
       preview.href = dark ? 'Documents/site-dark.png' : 'Documents/site-light.png';
@@ -129,5 +303,6 @@
     toggle.onclick = () => setDark(toggle.getAttribute('aria-pressed') !== 'true');
     system.onchange = event => setDark(event.matches);
   </script>
+  <script src="Documents/reader.js"></script>
 </body>
 </html>
