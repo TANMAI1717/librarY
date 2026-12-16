@@ -201,7 +201,12 @@ It tracks up to 256 active cooldowns. If all slots are in use, wait for one to
 expire and tap again. A busy warning means the visit was not recorded.
 
 </details>
+## Hardware Circuit
 
+Explore the interactive circuit schematic,
+including pin mappings and communication buses.
+
+[**View Interactive Circuit →**](circuit.html)
 ## Project layout
 
 ```text
