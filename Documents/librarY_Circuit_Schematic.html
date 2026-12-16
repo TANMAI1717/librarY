@@ -4,7 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>librarY – Smart Library Visitor Management System | Hardware Wiring Schematic</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    // The embedded SVG needs no external UI framework.
+    if (location.hash !== '#preview') {
+      const tailwind = document.createElement('script');
+      tailwind.src = 'https://cdn.tailwindcss.com';
+      document.head.appendChild(tailwind);
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -111,6 +118,14 @@
       animation: pulseWave 2.8s infinite ease-in-out;
     }
 
+    /* Compact homepage embed. Keep the full controls on the standalone page. */
+    #preview:target { margin: 0; overflow: hidden; }
+    #preview:target > :not(main), #preview:target #referenceDrawer { display: none; }
+    #preview:target #schematicSvg { display: block; width: 100%; }
+    @media (prefers-reduced-motion: reduce) {
+      .nfc-wave { animation: none; }
+    }
+
     @media print {
       .no-print {
         display: none !important;
@@ -125,7 +140,7 @@
     }
   </style>
 </head>
-<body class="min-h-screen flex flex-col">
+<body id="preview" class="min-h-screen flex flex-col">
 
   <!-- Top Engineering Header Bar -->
   <header class="border-b px-4 py-3 sm:px-6 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30 shadow-sm"
@@ -977,6 +992,7 @@ Wire.begin(21, 26);            // DS3231 I2C</pre>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       const body = document.body;
+      if (location.hash === '#preview') return;
       const btnThemeToggle = document.getElementById('btnThemeToggle');
       const themeIcon = document.getElementById('themeIcon');
       const themeLabel = document.getElementById('themeLabel');

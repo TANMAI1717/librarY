@@ -29,7 +29,7 @@
     button { cursor: pointer; background: transparent; color: inherit; padding: .45rem; border: 1px solid var(--line); border-radius: 50%; }
     button:hover { color: var(--blue); border-color: currentColor; }
     svg { display: block; width: 1.2rem; height: 1.2rem; }
-    main { padding: clamp(2rem, 5vw, 5rem) 5% 3rem; text-align: center; background: radial-gradient(ellipse 68% 45% at 50% 61%, var(--glow), transparent); }
+    .hero { padding: clamp(2rem, 5vw, 5rem) 5% 3rem; text-align: center; background: radial-gradient(ellipse 68% 45% at 50% 61%, var(--glow), transparent); }
     h1 { margin: 0; font-size: clamp(2.65rem, 6vw, 4.9rem); line-height: 1.08; letter-spacing: -.07em; text-wrap: balance; }
     span { color: var(--blue); }
     p { margin: 1.3rem auto; max-width: 36rem; font-size: clamp(1rem, 1.5vw, 1.18rem); color: var(--muted); text-wrap: balance; }
@@ -38,9 +38,22 @@
     .download:hover { background: #064fad; color: white; }
     .preview { display: block; max-width: 900px; margin: auto; cursor: zoom-in; }
     .preview img { display: block; width: 100%; height: auto; border-radius: 1.8% / 2.8%; box-shadow: 0 18px 48px -15px #0b24554d, 0 0 0 1px var(--line); }
+    .wiring { position: relative; width: min(900px, 90%); margin: 1rem auto 4rem; }
+    .wiring h2 { margin: 0; letter-spacing: -.045em; font-size: clamp(1.5rem, 3vw, 2rem); }
+    .wiring .heading { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
+    .wiring a::after { content: ""; position: absolute; inset: 0; }
+    .wiring a { color: var(--blue); font-size: .94rem; font-weight: 700; }
+    .wiring a:hover { text-decoration: underline; }
+    .wiring iframe {
+      margin-top: 1rem; width: 100%; aspect-ratio: 1400 / 880; display: block; box-sizing: border-box;
+      border: 0; border-radius: 1rem; outline: 1px solid var(--line); pointer-events: none;
+    }
     footer { border-top: 1px solid var(--line); color: var(--muted); flex-wrap: wrap; }
     @media (max-width: 600px) {
-      nav, footer { gap: .85rem; font-size: .8rem; }
+      header { gap: .4rem; }
+      nav, footer { gap: .6rem; font-size: .8rem; }
+      .brand { font-size: 1rem; gap: .2rem; }
+      .brand img { width: 30px; height: 30px; }
       .links { flex-direction: column; gap: 1rem; margin-bottom: 2rem; }
       h1 span { display: block; }
       footer { justify-content: center; }
@@ -51,6 +64,7 @@
   <header>
     <strong class="brand"><img src="Program(py)/ui/icons/app_icon-64.png" width="40" height="40" alt="">librarY</strong>
     <nav aria-label="Project">
+      <a href="#wiring">Wiring</a>
       <a href="https://github.com/lyashwith/librarY#readme">Guide</a>
       <a href="https://github.com/lyashwith/librarY">GitHub</a>
       <button hidden aria-label="Dark mode" title="Toggle dark mode">
@@ -61,34 +75,51 @@
     </nav>
   </header>
   <main>
-    <h1>Library visits, <span>made simple.</span></h1>
-    <p>Students tap in and out with an NFC card. Sync visits over Bluetooth and export class attendance to Excel.</p>
-    <div class="links">
-      <a class="download" href="https://github.com/lyashwith/librarY/releases/download/v0.1.6.7alpha/librarY_Setup.exe">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
-        </svg>
-        Download for Windows
+    <div class="hero">
+      <h1>Library visits, <span>made simple.</span></h1>
+      <p>Students tap in and out with an NFC card. Sync visits over Bluetooth and export class attendance to Excel.</p>
+      <div class="links">
+        <a class="download" href="https://github.com/lyashwith/librarY/releases/download/v0.1.6.7alpha/librarY_Setup.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          Download for Windows
+        </a>
+        <a href="https://github.com/lyashwith/librarY/releases">Other releases &rarr;</a>
+      </div>
+      <a class="preview" href="Documents/site-light.png" aria-label="Open full-size preview of the desktop app">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="Documents/site-dark.png">
+          <img src="Documents/site-light.png" width="1180" height="760" alt="Library Register showing Sync Visits and Full resync">
+        </picture>
       </a>
-      <a href="https://github.com/lyashwith/librarY/releases">Other releases &rarr;</a>
     </div>
-    <a class="preview" href="Documents/site-light.png" aria-label="Open full-size preview of the desktop app">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="Documents/site-dark.png">
-        <img src="Documents/site-light.png" width="1180" height="760" alt="Library Register showing Sync Visits and Full resync">
-      </picture>
-    </a>
+    <section class="wiring" id="wiring" aria-labelledby="wiring-title">
+      <div class="heading">
+        <h2 id="wiring-title">Reader wiring</h2>
+        <a href="Documents/librarY_Circuit_Schematic.html">Open interactive diagram &rarr;</a>
+      </div>
+      <iframe src="Documents/librarY_Circuit_Schematic.html#preview" loading="lazy" tabindex="-1"
+              title="ESP32 connections to the NFC reader, microSD card and clock"></iframe>
+    </section>
   </main>
   <footer>
-    <a href="Documents/librarY_Circuit_Schematic.html">Reader wiring diagram</a>
+    <a href="https://github.com/lyashwith/librarY/blob/main/LICENSE">AGPL-3.0</a>
     <a href="https://github.com/lyashwith/librarY#authors">Project authors</a>
   </footer>
   <script>
     const toggle = document.querySelector('button');
     const preview = document.querySelector('.preview');
     const system = matchMedia('(prefers-color-scheme: dark)');
+    const wiring = document.querySelector('.wiring iframe');
+    function syncDiagramTheme() {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      wiring.contentDocument?.body?.classList.toggle('dark-blueprint', dark);
+    }
+    wiring.addEventListener('load', syncDiagramTheme);
     function setDark(dark) {
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      syncDiagramTheme();
       toggle.setAttribute('aria-pressed', String(dark));
       preview.querySelector('source').media = dark ? 'all' : 'not all';
       preview.href = dark ? 'Documents/site-dark.png' : 'Documents/site-light.png';
