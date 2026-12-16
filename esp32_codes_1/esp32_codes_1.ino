@@ -54,7 +54,7 @@
  * Behaviour:
  *   First scan today creates a row with in_time and blank out_time.
  *   Next scan today fills out_time. A later scan starts a new visit.
- *   30-second per-card cooldown prevents repeated reads.
+ *   10-second per-card cooldown prevents repeated reads.
  */
 
 #include <Arduino.h>
@@ -76,7 +76,7 @@ static constexpr int I2C_SCL_PIN      = 26;
 // VSPI defaults on a classic ESP32-WROOM: SCK=18, MISO=19, MOSI=23.
 // RC522 and SD share SPI but have separate CS pins.
 
-static constexpr uint32_t CARD_COOLDOWN_MS = 30000UL;
+static constexpr uint32_t CARD_COOLDOWN_MS = 10000UL;
 static constexpr char DEVICE_NAME[] = "LibraryRegister-ESP32";
 static constexpr char CSV_HEADER[] =
   "roll no/usn no,name,department,year,visitor_type,date,in_time,out_time\n";
