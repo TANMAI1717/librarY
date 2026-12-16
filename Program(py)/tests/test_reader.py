@@ -45,7 +45,7 @@ using String = std::string;
 using std::size_t;
 using byte = uint8_t;
 #define F(s) s
-uint32_t now = UINT32_MAX - 15000;
+uint32_t now = UINT32_MAX - 5000;
 uint32_t millis() { return now; }
 struct VisitorCard { const char *name = "Sample", *usn = "ID"; };
 struct {
@@ -82,28 +82,29 @@ int main() {
   tap(0);  // Retry immediately after the SD failure.
   assert(writes == 2);
 
+  assert(CARD_COOLDOWN_MS == 10000);
   for (unsigned i = 1; i <= 20; ++i) {
-    now += 1000;  // Cross millis() rollover while other students arrive.
+    now += 400;  // Cross millis() rollover while other students arrive.
     tap(i);
   }
   assert(writes == 22);
   now += 1000;
   tap(0);
   assert(writes == 22);
-  now += 8999;
+  now += 999;
   tap(0);
   assert(writes == 22);
   ++now;
   tap(0);
   assert(writes == 23);
 
-  now += 30000;
+  now += CARD_COOLDOWN_MS;
   for (unsigned i = 0; i < COOLDOWN_SLOTS; ++i) tap(i);
   assert(writes == 23 + COOLDOWN_SLOTS);
   tap(COOLDOWN_SLOTS);
   tap(0);
   assert(writes == 23 + COOLDOWN_SLOTS);
-  now += 30000;
+  now += CARD_COOLDOWN_MS;
   tap(COOLDOWN_SLOTS);
   assert(writes == 24 + COOLDOWN_SLOTS);
 }

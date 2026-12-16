@@ -36,6 +36,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
+from concurrent.futures import Future
 from tkinter import filedialog
 from openpyxl.utils.exceptions import IllegalCharacterError
 from datetime import date, datetime, timedelta
@@ -61,6 +62,7 @@ from library_register_backend import (
     RAW_DIR,
     RECORD_DIR,
     DeviceProtocol,
+    NoVisitFiles,
     build_statistics_report,
     class_arrivals,
     class_export_rows,
@@ -3922,6 +3924,8 @@ class LibraryRegisterApp(ctk.CTk):
         self.last_synced: datetime | None = None  # only when today's file was verified
         self.sync_attempted = False
         self.full_sync = False
+        self._sync_timer: str | None = None
+        self._sync_poll: str | None = None
         self.current_step = 1
         self.is_busy = False
         self.class_sheet: ClassExportSheet | None = None
@@ -4160,7 +4164,7 @@ class LibraryRegisterApp(ctk.CTk):
             title="Sync visits",
             description=(
                 f"Pair '{DEVICE_NAME}' in Windows Bluetooth settings. "
-                "Sync Visits copies new and recent files. Full resync checks every day."
+                "Sync Visits checks new and recent files every minute while connected. Full resync checks every day."
             ),
             folder=RAW_DIR,
             primary=("Sync Visits", self.search_and_sync),
@@ -4340,7 +4344,7 @@ class LibraryRegisterApp(ctk.CTk):
     # ------------------------------------------------------------------
     # State & Navigation Helpers
     # ------------------------------------------------------------------
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, *, quiet: bool = False) -> None:
         self._finish_page_change()
         self.is_busy = busy
         state = "disabled" if busy else "normal"
@@ -4349,7 +4353,7 @@ class LibraryRegisterApp(ctk.CTk):
             if btn in self.default_buttons:
                 btn.configure(fg_color=TOKENS["tertiary"] if busy else TOKENS["accent"])
         self._refresh_stepper_styles()
-        if busy:
+        if busy and not quiet:
             self._clear_notices()
             self.progress_bar.grid()
             self.progress_bar.start()
@@ -4563,6 +4567,7 @@ class LibraryRegisterApp(ctk.CTk):
             self.set_status("Bluetooth settings couldn't be opened. Open them from the Start menu.", level="warning")
 
     def close_connection(self) -> None:
+        self._cancel_sync_timer()
         if self.connection is not None:
             try:
                 self.connection.close()
@@ -4602,7 +4607,93 @@ class LibraryRegisterApp(ctk.CTk):
                     candidate.close()
         return None, None
 
+    def _cancel_sync_timer(self) -> None:
+        if self._sync_timer is not None:
+            self.after_cancel(self._sync_timer)
+            self._sync_timer = None
+
+    def _schedule_auto_sync(self) -> None:
+        self._cancel_sync_timer()
+        if self.connection is not None and self.protocol_client is not None:
+            self._sync_timer = self.after(60_000, self._auto_sync)
+
+    def _auto_sync(self) -> None:
+        """Only use a reader that staff already connected. Never queue missed ticks."""
+        self._sync_timer = None
+        if self.is_busy or self.class_sheet or self.report_sheet or self.day_sheet or self.settings_sheet:
+            self._schedule_auto_sync()
+            return
+        protocol = self.protocol_client
+        if protocol is None or self.connection is None:
+            return
+        if not self.connection.is_open:
+            self._auto_disconnected()
+            return
+
+        self._set_busy(True, quiet=True)
+        self._schedule_auto_sync()
+        verified: set[date] = set()
+        result = Future()
+
+        def worker() -> None:
+            try:
+                result.set_result(sync_remote_csvs(protocol, full=False, verified=verified))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        def poll() -> None:
+            self._sync_poll = None
+            if not result.done():
+                self._sync_poll = self.after(100, poll)
+                return
+            try:
+                downloaded, refreshed, _, failed = result.result()
+            except NoVisitFiles:
+                self.last_synced = None
+                self.set_status("No visits yet. Checking every minute.", level="info")
+            except Exception:
+                self._auto_disconnected()
+                return
+            else:
+                now = datetime.now()
+                self.last_synced = now if now.date() in verified else None
+                if verified:
+                    self.synced = True
+                    self._clear_notice(1)
+                if downloaded or refreshed:
+                    self.converted = False
+                if failed:
+                    self.set_status(f"Auto-sync skipped {len(failed)} files. Use Sync Visits for details.",
+                                    level="warning")
+                elif downloaded or refreshed or self.status_label.cget("text").startswith("Auto-sync skipped"):
+                    self.set_status(f"Auto-sync: {downloaded} new files, {refreshed} updated.", level="success")
+            finally:
+                self._set_busy(False)
+            self._refresh_after_auto_sync()
+
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except RuntimeError:
+            self._set_busy(False)
+            self.set_status("Auto-sync could not start. Retrying in a minute.", level="warning")
+            return
+        poll()
+
+    def _auto_disconnected(self) -> None:
+        self.close_connection()
+        self.last_synced = None
+        self.set_status("Auto-sync paused. Click Sync Visits to reconnect.", level="warning")
+        self._refresh_after_auto_sync()
+
+    def _refresh_after_auto_sync(self) -> None:
+        if self.current_step == self.VISITS:
+            canvas = self.visits.table.canvas
+            position = canvas.yview()[0]
+            self.visits.refresh()
+            canvas.yview_moveto(position)
+
     def _begin_sync(self, full: bool) -> None:
+        self._cancel_sync_timer()
         self.full_sync = full
         self.sync_attempted = True
         self.last_synced = None
@@ -4672,7 +4763,8 @@ class LibraryRegisterApp(ctk.CTk):
         """Explain why a sync stopped, on the page it was started from."""
         button = "Sync Again" if step == 2 else ("Full resync" if self.full_sync else "Sync Visits")
         where = f" on {port}" if port else ""
-        if isinstance(exc, ValueError) and "did not report any" in str(exc):
+        if isinstance(exc, NoVisitFiles):
+            self._schedule_auto_sync()
             self._show_notice(
                 step,
                 symbol="inbox",
@@ -4744,6 +4836,7 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _record_sync(self, verified: set[date], failed: list[str], *, step: int) -> bool:
         """Only files checked in this run can establish freshness."""
+        self._schedule_auto_sync()
         now = datetime.now()
         self.last_synced = now if now.date() in verified else None
         if verified:
@@ -4834,7 +4927,8 @@ class LibraryRegisterApp(ctk.CTk):
 
     def _on_retry_error(self, exc: Exception) -> None:
         port = self.device_port
-        self.close_connection()  # the next Sync Again looks for the reader afresh
+        if not isinstance(exc, NoVisitFiles):
+            self.close_connection()  # the next Sync Again looks for the reader afresh
         self._set_busy(False)
         self._sync_problem(exc, port, 2)
 
@@ -4967,7 +5061,7 @@ class LibraryRegisterApp(ctk.CTk):
         tk.Place.place_forget(sheet.content)
 
     def open_settings(self) -> None:
-        if self.class_sheet or self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
+        if self.is_busy or self.class_sheet or self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
             return
         self._finish_page_change()
         self.settings_item.rest()
@@ -5035,7 +5129,7 @@ class LibraryRegisterApp(ctk.CTk):
     def open_day_sheet(
         self, days: list[date], chosen: date | None, anchor: tk.Misc, on_pick: Callable[[date], None]
     ) -> None:
-        if self.class_sheet or self.day_sheet or self.settings_sheet or self.report_sheet or self._launch is not None:
+        if self.is_busy or self.class_sheet or self.day_sheet or self.settings_sheet or self.report_sheet or self._launch is not None:
             return
         self._finish_page_change()
         sheet = self._next_day_sheet or DaySheet(self, lambda day: None, self._on_day_sheet_closed)
@@ -5196,6 +5290,9 @@ class LibraryRegisterApp(ctk.CTk):
             self._close_requested = True
             return
         self._finish_launch()
+        if self._sync_poll is not None:
+            self.after_cancel(self._sync_poll)
+            self._sync_poll = None
         self.close_connection()
         self.destroy()
 
