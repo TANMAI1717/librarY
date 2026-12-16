@@ -206,7 +206,7 @@ expire and tap again. A busy warning means the visit was not recorded.
 Explore the interactive circuit schematic,
 including pin mappings and communication buses.
 
-[**View Interactive Circuit →**](circuit.html)
+[**View Interactive Circuit →**](Documents/librarY_Circuit_Schematic.html)
 ## Project layout
 
 ```text
