@@ -1,6 +1,16 @@
-<div align="center">
+<p align="center">
+  <img src="Program(py)/ui/icons/app_icon.png"
+       alt="librarY Logo"
+       width="120">
+</p>
 
-# Library Register
+<h1 align="center">librarY</h1>
+
+<p align="center">
+  A Smart Unified Library Visitor Management System also applicable for any venue with check in and check out
+</p>
+
+# Unified Check in/out system (Library Register)
 
 **A visitor register for a library: tap a card in, tap it out.**
 
