@@ -15,7 +15,7 @@
 
 /*
  * Library Register System - ESP32-WROOM firmware
- *
+ *  sd card module and nfc card reader module  uses vspi and hspi protocol not same serial spi
  * Hardware assumed:
  *   ESP32-WROOM (Bluetooth Classic capable)
  *   MFRC522 RC522 NFC reader (SPI)
