@@ -3367,12 +3367,9 @@ class VisitsTable(ctk.CTkFrame):
             y = view_top + view_height - self.fade_height if bottom else view_top
             canvas.create_image(0, y, image=self._fade_picture(level, bottom), anchor="nw", tags=("fade",))
 
+
     def _scrolled(self, first: str, last: str) -> None:
         self.scrollbar.set(first, last)
-        if float(first) <= 0 and float(last) >= 1:
-            self.scrollbar.grid_remove()
-        else:
-            self.scrollbar.grid()
         self._place_fades()
 
     # -- input ------------------------------------------------------------
