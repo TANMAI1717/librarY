@@ -1,6 +1,6 @@
- 
+
 #define MyAppName "librarY"
-#define MyAppVersion "0.1.6.7"
+#define MyAppVersion "1.0"
 #define MyAppPublisher "Yashwith L."
 #define MyAppURL "https://github.com/lyashwith/librarY"
 #define MyAppExeName "librarY.exe"
@@ -19,7 +19,7 @@ DefaultGroupName=librarY
 DisableProgramGroupPage=yes
 
 UninstallDisplayIcon={app}\{#MyAppExeName}
-SetupIconFile=C:\Users\lyash\librarY\Program(py)\ui\pengu-mas.ico
+SetupIconFile=C:\Users\lyash\librarY\Program(py)\ui\icons\app_icon.ico
 
 LicenseFile=C:\Users\lyash\librarY\LICENSE
 
