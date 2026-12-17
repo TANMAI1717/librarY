@@ -27,7 +27,7 @@ import io
 import re
 import time
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1091,6 +1091,72 @@ def build_statistics_report(
     )
 
 
+# Both transports use the same clock responses. Only USB allows unrestricted setting.
+_CLOCK_PREFIX = b"LibraryRegister-ESP32|RTC|2|"
+
+
+def _clock_reply(link, command: str, prefix: bytes, timeout: float = 1.0) -> str:
+    link.write((command + "\n").encode("ascii"))
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = link.readline(128)
+        if line.strip() == b"ERROR|UNKNOWN_COMMAND":
+            raise NotImplementedError("Update the reader firmware to set its clock.")
+        # Ignore boot messages, NFC events and live time ticks.
+        if line.startswith(prefix) and line.endswith(b"\n"):
+            return line[len(prefix):].decode("ascii", errors="replace").strip()
+    raise TimeoutError("Reader did not respond. Check the USB port and reader firmware.")
+
+
+def _read_reader_clock(link, *, probing: bool = False) -> datetime | None:
+    # Opening a USB serial port can reset the ESP32. Retry only the read request.
+    deadline = time.monotonic() + (6 if probing else 1)
+    while True:
+        try:
+            answer = _clock_reply(link, "CLOCK READ", _CLOCK_PREFIX)
+            break
+        except TimeoutError:
+            if time.monotonic() >= deadline:
+                raise
+    if answer == "NO_DEVICE":
+        raise RuntimeError("Clock unavailable. Check DS3231 power, SDA 21 and SCL 26.")
+    if answer in ("STOPPED", "INVALID"):
+        return None
+    try:
+        return datetime.strptime(answer, "%Y-%m-%d %H:%M:%S")
+    except ValueError as exc:
+        raise RuntimeError("Unexpected reader clock response. Check the firmware.") from exc
+
+
+def calibrate_reader_clock(port: str) -> datetime:
+    """Set local civil time at a second boundary and verify two independent reads."""
+    # Keep USB reset/boot lines inactive before opening the port.
+    link = serial.Serial(port=None, baudrate=115200, timeout=0.15, write_timeout=1)
+    link.dtr = link.rts = False
+    link.port = port
+    with link:
+        link.reset_input_buffer()
+        _read_reader_clock(link, probing=True)
+        # Timestamp after opening and identifying the reader, never before boot.
+        time.sleep(1 - datetime.now().microsecond / 1_000_000)
+        target = datetime.now()
+        if not 2000 <= target.year <= 2099:
+            raise ValueError("Check the date and time on this PC.")
+        result = _clock_reply(link, f"TIME|{target:%Y-%m-%d %H:%M:%S}", b"RTC|SET|", 2)
+        if result != "OK":
+            raise RuntimeError("Clock write failed. Check the DS3231 and try again.")
+        first = _read_reader_clock(link)
+        if first is None or first != target.replace(microsecond=0):
+            raise RuntimeError("Could not verify the time written to the reader. Try again.")
+        time.sleep(1.15)
+        second = _read_reader_clock(link)
+        if second is None or second <= first:
+            raise RuntimeError("Clock did not advance. Check the DS3231 and its battery.")
+        if abs((second - datetime.now()).total_seconds()) > 1:
+            raise RuntimeError("Reader time differs from the PC. Check the PC clock and retry.")
+        return second
+
+
 # ---------------------------------------------------------------------------
 # Bluetooth Classic SPP protocol
 # ---------------------------------------------------------------------------
@@ -1100,6 +1166,59 @@ class DeviceProtocol:
 
     def __init__(self, connection: serial.Serial):
         self.connection = connection
+        self._legacy_clock = False
+        self.clock_updated = False
+        self.clock_warning = ""
+
+    def sync_clock(self) -> None:
+        """Check once per visit sync, including an empty reader. Never disrupt CSV transfers."""
+        self.clock_updated = False
+        self.clock_warning = ""
+        if self._legacy_clock:
+            return
+        try:
+            self._check_clock()
+        except NotImplementedError:
+            self._legacy_clock = True
+        except RuntimeError as exc:
+            self.clock_warning = str(exc)
+        except (OSError, ValueError):
+            self.clock_warning = "Clock check failed. Retrying at the next sync."
+
+    def _check_clock(self) -> None:
+        link = self.connection
+        started = time.monotonic()
+        current = _read_reader_clock(link)
+        elapsed = time.monotonic() - started
+        if elapsed > 0.5:
+            raise RuntimeError("Clock check delayed. Retrying at the next sync.")
+        pc = datetime.now()
+        if current is not None:
+            drift = abs((pc.replace(microsecond=0) - current).total_seconds())
+            if drift <= 2:
+                return
+            if drift > 120 or current.date() != pc.date():
+                raise RuntimeError("Check PC time, then use Reader clock on Sync visits for a large correction.")
+
+        # Aim for the next second boundary, allowing half the measured round trip.
+        wait = 1 - pc.microsecond / 1_000_000 - elapsed / 2
+        time.sleep(wait if wait > 0 else wait + 1)
+        target = datetime.now() + timedelta(seconds=elapsed / 2 + .02)
+        if not 2000 <= target.year <= 2099:
+            raise RuntimeError("Check the date on this PC.")
+        result = _clock_reply(link, f"CLOCK SYNC|{target:%Y-%m-%d %H:%M:%S}", b"RTC|SET|")
+        if result == "DEFERRED":
+            raise RuntimeError("Clock adjustment deferred. Retrying at the next sync.")
+        if result != "OK":
+            raise RuntimeError("Reader clock update failed. Check the DS3231.")
+        # Firmware verifies the write immediately. Confirm that time advances too.
+        time.sleep(1.15)
+        actual = _read_reader_clock(link)
+        if (actual is None or actual <= target.replace(microsecond=0)
+                or abs((actual - datetime.now()).total_seconds()) > 1):
+            raise RuntimeError("Could not verify reader time. Check the clock and its battery.")
+        self.clock_updated = True
+
 
     def command(self, text: str) -> None:
         self.connection.write((text + "\n").encode("ascii"))
@@ -1342,6 +1461,8 @@ def sync_remote_csvs(
     if verified is not None:
         verified.clear()
     remote_files = protocol.list_files()
+    if isinstance(protocol, DeviceProtocol):
+        protocol.sync_clock()
 
     if not remote_files:
         raise NoVisitFiles(

@@ -21,6 +21,9 @@ class AutoSyncTests(unittest.TestCase):
     def test_no_overlap_or_full_resync(self):
         self.run_scenario("slow_reader")
 
+    def test_manual_sync_calibrates_empty_reader(self):
+        self.run_scenario("calibrate_empty")
+
     def run_scenario(self, scenario):
         # CustomTkinter caches images bound to one Tcl interpreter per process.
         subprocess.run([sys.executable, __file__, scenario], check=True, timeout=20)
@@ -61,6 +64,33 @@ class ReaderScenario(unittest.TestCase):
             self.app.update()
             time.sleep(.01)
         self.assertFalse(self.app.is_busy)
+
+    def calibrate_empty(self):
+        from datetime import datetime
+        import library_register_backend as backend
+
+        def reply(*_):
+            request = self.connection.write.call_args.args[0]
+            if request == b"LIST\n":
+                return b"END\n"
+            if request.startswith(b"CLOCK SYNC|"):
+                return b"RTC|SET|OK\n"
+            self.assertEqual(request, b"CLOCK READ\n")
+            stamp = b"STOPPED" if self.connection.write.call_count == 2 else (
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S").encode())
+            return backend._CLOCK_PREFIX + stamp + b"\n"
+
+        self.connection.readline.side_effect = reply
+        with patch.object(self.app, "_find_device", return_value=(self.connection, "COM6")):
+            self.app.search_and_sync()
+            self.wait()
+        self.assertIn("verified", self.app.status_label.cget("text"))
+        self.assertIsNotNone(self.app._sync_timer)
+        self.tick()
+        self.wait()
+        writes = [c.args[0] for c in self.connection.write.call_args_list]
+        self.assertEqual(sum(w.startswith(b"CLOCK SYNC|") for w in writes), 1)
+        self.assertEqual(writes[-2:], [b"LIST\n", b"CLOCK READ\n"])
 
     def empty_reader(self):
         from library_register_backend import NoVisitFiles

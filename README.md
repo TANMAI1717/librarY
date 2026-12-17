@@ -106,12 +106,41 @@ python library_register_gui.py
 >
 > Your choices are saved for next time.
 
+### Automatic reader clock sync
+
+Upload the matching sketch once and check the time zone and local time on the
+staff PC. **Sync Visits** checks the DS3231 over the same Bluetooth connection
+as the visit files, even before the first visit. While connected, the app checks
+again every minute. No browser or internet access is needed.
+
+- Within two seconds of the PC, the reader leaves the clock alone.
+- For small differences on the same date (up to two minutes), the app allows
+  for Bluetooth latency, sets the clock and checks that the seconds advance.
+  A stopped or invalid clock can also be initialised from the PC.
+- The reader defers automatic corrections that would precede the last visit
+  saved since startup or repeat a correction within ten minutes. A slow link
+  also defers correction. Previous CSV rows are never retimed.
+- Use a trusted staff PC. A connected Bluetooth client can request a bounded
+  adjustment or initialise a stopped clock. Older firmware still syncs files
+  without this clock feature.
+
+For a larger change or different date, check the PC time, pause scans, connect
+the USB data cable and close Serial Monitor. In **Sync visits → Reader clock…**
+choose the USB port and click **Set clock**. Wait for **Verified**, then close
+the dialog. Some boards restart when a USB port opens.
+
+A fresh build can initialise a stopped clock with approximate compile time.
+If the clock repeatedly stops when unplugged, check the backup battery.
+For a read error check power, common ground, SDA on GPIO 21 and SCL on GPIO 26.
+USB Serial Monitor at 115200 baud with Newline accepts `STATUS`, `TIME`,
+`TIME|YYYY-MM-DD HH:MM:SS`, `LIVE OFF` and `LIVE ON`.
+
 ### Checking visit records
 
 **Sync Visits** downloads missing days and checks the reader’s three newest files.
 While the app stays open and connected, it repeats this check every minute.
 It skips a check during another task or an open dialog. If the reader disconnects,
-click **Sync Visits** to reconnect. Auto-sync updates visit files only.
+click **Sync Visits** to reconnect. Auto-sync checks the clock and visit files. Generate Excel files separately.
 
 Use **Full resync** to check every day on the reader, including older checkouts.
 This takes longer over Bluetooth. **Sync Again** repeats the selected mode.
