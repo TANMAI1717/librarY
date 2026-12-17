@@ -55,7 +55,7 @@ for _folder in (RAW_DIR, EXCEL_DIR, RECORD_DIR):
 
 
 # Canonical CSV layout used by the current ESP32 firmware and Excel exports.
-# The identity column is now the combined roll-number / USN field.
+# Eight required columns on every generation of reader.
 CSV_FIELDS = [
     "roll no/usn no",
     "name",
@@ -66,6 +66,7 @@ CSV_FIELDS = [
     "in_time",
     "out_time",
 ]
+VISIT_FIELDS = CSV_FIELDS + ["section"]
 
 
 # Department/type layout used by the library's daily report.
@@ -193,7 +194,7 @@ def _csv_header_map(fieldnames: list[str] | None) -> dict[str, str]:
 
     for original in fieldnames or []:
         canonical = _canonical_csv_header(original)
-        if canonical not in CSV_FIELDS:
+        if canonical not in VISIT_FIELDS:
             continue
 
         if canonical in mapped:
@@ -280,7 +281,7 @@ def safe_csv_rows(
         for line_number, raw in enumerate(reader, start=2):
             row = {
                 field: (raw.get(header_map[field]) or "").strip()
-                for field in CSV_FIELDS
+                for field in header_map
             }
 
             if None in raw or any(value is None for value in raw.values()):
@@ -352,16 +353,27 @@ def style_grid(cell, *, bold=False, fill=None, horizontal="center"):
 # Class attendance export
 # ---------------------------------------------------------------------------
 
+def apply_student_sections(rows: list[dict[str, str]], roster: Path | None) -> None:
+    """Keep the section at check-in. Only legacy or blank student rows need a roster."""
+    sections = None
+    for row in rows:
+        section = row.get("section", "").strip().upper()
+        if normalise_type(row["visitor_type"]) != "ST":
+            section = ""
+        elif not section and roster is not None:
+            if sections is None:
+                sections = load_student_sections(roster)
+            section = sections.get(row["roll no/usn no"].casefold(), "")
+        row["section"] = section
+
+
 def class_export_rows(path: Path, roster: Path) -> list[dict[str, str]]:
     """Read the current source files and reject malformed rows before sharing."""
     skipped = []
     rows = safe_csv_rows(path, skipped)
     if skipped:
         raise ValueError("Incomplete visit data. Check the daily CSV and sync again.")
-    sections = load_student_sections(roster)
-    for row in rows:
-        row["section"] = (sections.get(row["roll no/usn no"].casefold(), "")
-                          if normalise_type(row["visitor_type"]) == "ST" else "")
+    apply_student_sections(rows, roster)
     return sorted(rows, key=lambda row: row["in_time"], reverse=True)
 
 
@@ -456,17 +468,17 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
     wb = Workbook()
     visits = wb.active
     visits.title = "Visits"
-    visits.append(CSV_FIELDS)
+    visits.append(VISIT_FIELDS)
 
     for row in rows:
-        append_text_row(visits, [row.get(field, "") for field in CSV_FIELDS])
+        append_text_row(visits, [row.get(field, "") for field in VISIT_FIELDS])
 
     for cell in visits[1]:
         style_header(cell)
 
     visits.freeze_panes = "A2"
 
-    widths = [22, 24, 18, 10, 15, 14, 13, 13]
+    widths = [22, 24, 18, 10, 15, 14, 13, 13, 12]
     for index, width in enumerate(widths, start=1):
         visits.column_dimensions[get_column_letter(index)].width = width
 
@@ -478,7 +490,7 @@ def build_daily_workbook(csv_path: Path, output_path: Path) -> None:
             )
 
     if rows:
-        last_col = get_column_letter(len(CSV_FIELDS))
+        last_col = get_column_letter(len(VISIT_FIELDS))
         table = Table(
             displayName="LibraryVisits",
             ref=f"A1:{last_col}{len(rows) + 1}",
@@ -605,13 +617,13 @@ def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
                 for value in header_values
             ]
 
-            if headers[:len(CSV_FIELDS)] != CSV_FIELDS:
+            if headers[:len(VISIT_FIELDS)] != VISIT_FIELDS:
                 return False
 
             actual_rows = []
             for values in sheet.iter_rows(
                 min_row=2,
-                max_col=len(CSV_FIELDS),
+                max_col=len(VISIT_FIELDS),
                 values_only=True,
             ):
                 actual_rows.append([
@@ -620,7 +632,7 @@ def daily_workbook_matches(csv_path: Path, xlsx_path: Path) -> bool:
                 ])
 
             expected_values = [
-                [row.get(field, "") for field in CSV_FIELDS]
+                [row.get(field, "") for field in VISIT_FIELDS]
                 for row in expected_rows
             ]
 
@@ -1252,7 +1264,9 @@ def _validated_visits(data: bytes, filename: str) -> list[tuple[str, ...]]:
                 value = row[header_map[field]].strip()
                 if value and not _VISIT_TIME.fullmatch(value):
                     raise ValueError(f"{location} has an invalid {field}.")
-            visits.append(tuple(row[header_map[field]].strip() for field in CSV_FIELDS))
+            # Compare section as immutable visit data, even across an eight-column upgrade.
+            visits.append(tuple(row[header_map[field]].strip() if field in header_map else ""
+                                for field in VISIT_FIELDS))
         return visits
 
     except csv.Error as exc:
@@ -1274,8 +1288,8 @@ def validate_daily_csv(data: bytes, filename: str, *, saved: bytes | None = None
     if len(incoming) < len(previous):
         raise ValueError(f"{filename}: the reader has fewer visits. Kept the saved copy.")
     for number, (old, new) in enumerate(zip(previous, incoming), start=1):
-        # out_time is the last column. Once filled it must also be preserved.
-        if old[:-1] != new[:-1] or (old[-1] and old[-1] != new[-1]):
+        if any(a != b and not (field == "out_time" and not a)
+               for field, a, b in zip(VISIT_FIELDS, old, new)):
             raise ValueError(f"{filename}: visit {number} conflicts with the saved copy. Kept the saved copy.")
 
 

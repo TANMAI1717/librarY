@@ -14,7 +14,7 @@ from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
 DAYS = 14
-FIELDS = ["roll no/usn no", "name", "department", "year", "visitor_type", "date", "in_time", "out_time"]
+FIELDS = ["roll no/usn no", "name", "department", "year", "visitor_type", "date", "in_time", "out_time", "section"]
 
 FIRST = [
     "Aarav", "Aditi", "Akash", "Ananya", "Arjun", "Asha", "Bhavana", "Chetan", "Deepa", "Divya",
@@ -83,6 +83,10 @@ def day_visits(rng: random.Random, people: list, day: date, now: datetime | None
 def main() -> None:
     rng = random.Random(7)
     people = visitors(rng)
+    with (FOLDER.parent / "sample_student_sections.csv").open(encoding="utf-8-sig", newline="") as handle:
+        sections = {row["usn"]: row["section"] for row in csv.DictReader(handle)}
+    for person in people:
+        person["section"] = sections.get(person["roll no/usn no"], "")
     now = datetime.now()
     if now.hour * 60 + now.minute > 16 * 60 + 30:
         now = now.replace(hour=16, minute=30)  # after closing, still show some people inside

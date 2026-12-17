@@ -14,18 +14,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 class StaffVisitsTests(unittest.TestCase):
     def test_freshness_and_history_filter(self):
         import library_register_gui as gui
-        from library_register_backend import CSV_FIELDS
+        from library_register_backend import CSV_FIELDS, VISIT_FIELDS
+        from openpyxl import load_workbook
 
         today = date.today()
         yesterday = today - timedelta(days=1)
         with TemporaryDirectory() as folder, patch.object(gui, "RAW_DIR", Path(folder)), \
                 patch.object(gui.VisitsPage, "SECTION_ROSTER", Path(folder) / "roster.csv"):
-            for day in (today, yesterday):
-                (Path(folder) / day.strftime("%d_%m_%Y.csv")).write_text(
-                    ",".join(CSV_FIELDS) + "\n"
-                    f"TEST001,Sample 01,CSE,1,STUDENT,{day},11:00:00,\n"
-                    f"TEST002,Sample 02,CSE,1,STUDENT,{day},11:05:00,11:33:00\n"
-                )
+            (Path(folder) / today.strftime("%d_%m_%Y.csv")).write_text(
+                ",".join(CSV_FIELDS) + "\n"
+                f"TEST001,Sample 01,CSE,1,STUDENT,{today},11:00:00,\n"
+                f"TEST002,Sample 02,CSE,1,STUDENT,{today},11:05:00,11:33:00\n"
+            )
+            (Path(folder) / yesterday.strftime("%d_%m_%Y.csv")).write_text(
+                ",".join(VISIT_FIELDS) + "\n"
+                f"TEST001,Sample 01,CSE,1,STUDENT,{yesterday},11:00:00,,A\n"
+                f"TEST002,Sample 02,CSE,1,STUDENT,{yesterday},11:05:00,11:33:00,B\n"
+            )
             app = gui.LibraryRegisterApp()
             self.addCleanup(app._on_close)
             app._begin_sync(full=True)
@@ -54,6 +59,7 @@ class StaffVisitsTests(unittest.TestCase):
             page.missing.invoke()
             self.assertEqual([row[1] for row in page.table.rows], ["TEST002"])
             page.missing.invoke()
+            self.assertEqual([row["section"] for row in page.export_rows], ["B", "A"])
             page._move(1)
             self.assertIsNone(page.missing_day)
             self.assertFalse(page.missing.winfo_manager())
@@ -62,3 +68,18 @@ class StaffVisitsTests(unittest.TestCase):
             app._on_retry_success(0, 0, 1, ["All checked files failed"], set())
             self.assertIsNone(app.last_synced)
             self.assertIn(2, app._notices)
+
+            # Select a recorded section without a roster and exercise the Save Excel button.
+            page._show_day(yesterday)
+            page.export.invoke()
+            form = app.class_sheet
+            self.assertEqual(form.submit.cget("state"), "disabled")
+            form.menu.set(next(label for label, group in form.choices.items() if group == ("CSE", "1", "A")))
+            form.preview()
+            target = Path(folder) / "exports" / "section.xlsx"
+            target.parent.mkdir()
+            with patch.object(gui.filedialog, "asksaveasfilename", return_value=str(target)):
+                form.submit.invoke()
+            book = load_workbook(target)
+            self.assertEqual(list(book.active.values)[4:], [("TEST001", "Sample 01", "11:00:00")])
+            book.close()

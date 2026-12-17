@@ -35,12 +35,12 @@
  *   The 96-byte record uses user pages 4-27 (24 pages x 4 bytes); NTAG213
  *   has user pages 4-39, so the lock/config pages after them are never touched.
  *   Writing a card replaces any NDEF data on it.
- *   Card contents: USN/Roll No, name, department, year, visitor type.
+ *   Card contents: USN/Roll No, name, department, year, visitor type, optional section.
  *
  * USB Serial registration command:
- *   WRITE|USN|Name|Department|Year|VisitorType
+ *   WRITE|USN|Name|Department|Year|VisitorType[|Section]
  * Example:
- *   WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
+ *   WRITE|4SF23CS001|Student 01|CSE|2|STUDENT|A
  * Send WRITE first, then present the sticker when prompted.
  *
  * Bluetooth protocol (matches Python backend):
@@ -49,7 +49,7 @@
  *   GET|DD_MM_YYYY.csv\n -> DATA|filename|size\n followed by exactly size raw bytes.
  *
  * CSV columns:
- *   roll no/usn no,name,department,year,visitor_type,date,in_time,out_time
+ *   roll no/usn no,name,department,year,visitor_type,date,in_time,out_time,section
  *
  * Behaviour:
  *   First scan today creates a row with in_time and blank out_time.
@@ -78,8 +78,10 @@ static constexpr int I2C_SCL_PIN      = 26;
 
 static constexpr uint32_t CARD_COOLDOWN_MS = 10000UL;
 static constexpr char DEVICE_NAME[] = "LibraryRegister-ESP32";
+static constexpr char LEGACY_HEADER[] =
+  "roll no/usn no,name,department,year,visitor_type,date,in_time,out_time";
 static constexpr char CSV_HEADER[] =
-  "roll no/usn no,name,department,year,visitor_type,date,in_time,out_time\n";
+  "roll no/usn no,name,department,year,visitor_type,date,in_time,out_time,section\n";
 
 MFRC522 rfid(RFID_SS_PIN, RFID_RST_PIN);
 RTC_DS3231 rtc;
@@ -92,13 +94,14 @@ SPIClass sdSPI(HSPI);
 #pragma pack(push, 1)
 struct VisitorCard {
   char magic[4];       // "LIBR"
-  uint8_t version;     // 1
+  uint8_t version;     // 1: original, 2: section in reserved space
   char usn[17];        // 16 chars + NUL
   char name[25];       // 24 chars + NUL
   char department[13]; // 12 chars + NUL
   char year[5];        // 4 chars + NUL
   char visitorType[13];// 12 chars + NUL
-  uint8_t reserved[18];
+  char section[9];     // 8 ASCII characters + NUL
+  uint8_t reserved[9];
 };
 #pragma pack(pop)
 static_assert(sizeof(VisitorCard) == 96, "VisitorCard must occupy 24 Type 2 pages");
@@ -238,6 +241,15 @@ bool isType2Tag() {
   return true;
 }
 
+bool validSection(const String &value) {
+  if (!value.length() || value.length() > 8) return false;
+  for (size_t i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') return false;
+  }
+  return true;
+}
+
 bool readVisitorCard(VisitorCard &record) {
   if (!isType2Tag()) return false;
   uint8_t *destination = reinterpret_cast<uint8_t *>(&record);
@@ -254,7 +266,13 @@ bool readVisitorCard(VisitorCard &record) {
     memcpy(destination + offset, buffer, CARD_READ_SIZE);
   }
 
-  if (memcmp(record.magic, "LIBR", 4) != 0 || record.version != 1) return false;
+  if (memcmp(record.magic, "LIBR", 4) != 0) return false;
+  if (record.version == 1) {
+    record.section[0] = 0;  // Legacy reserved bytes have no meaning.
+  } else if (record.version != 2 || !memchr(record.section, 0, sizeof(record.section)) ||
+             !validSection(record.section)) {
+    return false;
+  }
   record.usn[16] = '\0';
   record.name[24] = '\0';
   record.department[12] = '\0';
@@ -387,20 +405,47 @@ bool copyCsvBytes(File &source, File &destination, size_t bytes) {
   return true;
 }
 
+// Upgrade only the active legacy file, inside the same staged write as the visit.
+// Copy whole rows without buffering the day. Keep old section values blank.
+bool copyLegacyRows(File &source, File &destination, size_t bytes, size_t &expectedSize) {
+  bool pending = false;
+  while (bytes--) {
+    int c = source.read();
+    if (c < 0) return false;
+    if (c == '\r' || c == '\n') {
+      if (pending) {
+        if (destination.write(static_cast<uint8_t>(',')) != 1) return false;
+        ++expectedSize;
+      }
+      pending = false;
+    } else {
+      pending = true;
+    }
+    if (destination.write(static_cast<uint8_t>(c)) != 1) return false;
+  }
+  if (pending) {
+    ++expectedSize;
+    return destination.write(static_cast<uint8_t>(',')) == 1;
+  }
+  return true;
+}
+
 bool writeDailyFile(const String &path, File &source, size_t oldSize,
                     size_t before, size_t after, const String &row, bool needsHeader,
-                    bool needsSeparator) {
+                    bool needsSeparator, size_t legacyHeaderSize) {
   String stagingPath = path + ".new";
   File staged = SD.open(stagingPath, FILE_WRITE);
   bool complete = static_cast<bool>(staged);
   size_t expectedSize = before + row.length() + oldSize - after;
-  if (complete && needsHeader) {
+  if (complete && (needsHeader || legacyHeaderSize)) {
     size_t headerSize = sizeof(CSV_HEADER) - 1;
     complete = staged.write(reinterpret_cast<const uint8_t *>(CSV_HEADER), headerSize) == headerSize;
-    expectedSize += headerSize;
+    expectedSize = expectedSize - legacyHeaderSize + headerSize;
   }
   if (complete && before) {
-    complete = source.seek(0) && copyCsvBytes(source, staged, before);
+    complete = source.seek(legacyHeaderSize) &&
+               (legacyHeaderSize ? copyLegacyRows(source, staged, before - legacyHeaderSize, expectedSize)
+                                 : copyCsvBytes(source, staged, before));
   }
   if (complete && needsSeparator) {
     complete = staged.write(static_cast<uint8_t>('\n')) == 1;
@@ -410,7 +455,9 @@ bool writeDailyFile(const String &path, File &source, size_t oldSize,
     complete = staged.write(reinterpret_cast<const uint8_t *>(row.c_str()), row.length()) == row.length();
   }
   if (complete && after < oldSize) {
-    complete = source.seek(after) && copyCsvBytes(source, staged, oldSize - after);
+    complete = source.seek(after) &&
+               (legacyHeaderSize ? copyLegacyRows(source, staged, oldSize - after, expectedSize)
+                                 : copyCsvBytes(source, staged, oldSize - after));
   }
   bool hasOriginal = static_cast<bool>(source);
   source.close();
@@ -465,13 +512,14 @@ bool recordVisit(const VisitorCard &visitor) {
   String latestOpenLine;
   size_t oldSize = input ? input.size() : 0;
   size_t lineStart = 0;
+  size_t legacyHeaderSize = 0;
   size_t latestOpenStart = 0;
   size_t latestOpenEnd = 0;
   int lastByte = '\n';
   auto rememberOpenLine = [&](size_t end) {
-    String fields[8];
-    int n = parseCsvLine(currentLine, fields, 8);
-    if (n == 8 && fields[0] == targetUSN && fields[5] == targetDate && !fields[7].length()) {
+    String fields[9];
+    int n = parseCsvLine(currentLine, fields, 9);
+    if (n == (legacyHeaderSize ? 8 : 9) && fields[0] == targetUSN && fields[5] == targetDate && !fields[7].length()) {
       latestOpenLine = currentLine;
       latestOpenStart = lineStart;
       latestOpenEnd = end;
@@ -487,7 +535,15 @@ bool recordVisit(const VisitorCard &visitor) {
     }
     lastByte = ch;
     if (ch == '\n') {
-      if (lineStart) rememberOpenLine(offset + 1);
+      if (lineStart) {
+        rememberOpenLine(offset + 1);
+      } else if (currentLine == LEGACY_HEADER) {
+        legacyHeaderSize = offset + 1;
+      } else if (currentLine + "\n" != CSV_HEADER) {
+        input.close();
+        Serial.println(F("Unknown CSV header; existing file preserved."));
+        return false;
+      }
       currentLine = "";
       lineStart = offset + 1;
     } else if (ch != '\r') {
@@ -500,10 +556,10 @@ bool recordVisit(const VisitorCard &visitor) {
   bool needsHeader = !lineStart;
   String row;
   if (checkout) {
-    String fields[8];
-    parseCsvLine(latestOpenLine, fields, 8);
+    String fields[9];
+    parseCsvLine(latestOpenLine, fields, 9);
     fields[7] = timeString(now);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
       if (i) row += ',';
       row += csvEscape(fields[i]);
     }
@@ -511,7 +567,7 @@ bool recordVisit(const VisitorCard &visitor) {
     row = csvEscape(visitor.usn) + "," + csvEscape(visitor.name) + "," +
           csvEscape(visitor.department) + "," + csvEscape(visitor.year) + "," +
           csvEscape(visitor.visitorType) + "," + csvEscape(targetDate) + "," +
-          csvEscape(timeString(now)) + ",\"\"";
+          csvEscape(timeString(now)) + ",\"\"," + csvEscape(visitor.section);
   }
   row += '\n';
 
@@ -526,7 +582,7 @@ bool recordVisit(const VisitorCard &visitor) {
   size_t before = checkout ? latestOpenStart : (needsHeader ? 0 : oldSize);
   size_t after = checkout ? latestOpenEnd : oldSize;
   if (!writeDailyFile(path, input, oldSize, before, after, row, needsHeader,
-                      !checkout && !needsHeader && lastByte != '\n')) {
+                      !checkout && !needsHeader && lastByte != '\n', legacyHeaderSize)) {
     Serial.println(F("Visit write failed: could not save the daily CSV."));
     return false;
   }
@@ -637,19 +693,27 @@ void pollBluetooth() {
 
 // -------------------------- USB card registration ------------------------
 void writeCardFromSerial(const String &line) {
-  String values[6];
+  String values[7];
   int valueCount = 0;
   int start = 0;
   for (int i = 0; i <= line.length(); ++i) {
     if (i == line.length() || line[i] == '|') {
-      if (valueCount < 6) values[valueCount] = line.substring(start, i);
+      if (valueCount < 7) values[valueCount] = line.substring(start, i);
       ++valueCount;
       start = i + 1;
     }
   }
-  if (valueCount != 6 || values[0] != "WRITE") {
-    Serial.println(F("Usage: WRITE|USN|Name|Department|Year|VisitorType"));
+  if ((valueCount != 6 && valueCount != 7) || values[0] != "WRITE") {
+    Serial.println(F("Usage: WRITE|USN|Name|Department|Year|VisitorType[|Section]"));
     return;
+  }
+  if (valueCount == 7) {
+    values[6].trim();
+    values[6].toUpperCase();
+    if (!validSection(values[6])) {
+      Serial.println(F("Section must be 1-8 letters, digits, hyphens or underscores."));
+      return;
+    }
   }
   if (!safeField(values[1], 16) || !safeField(values[2], 24) ||
       !safeField(values[3], 12) || !safeField(values[4], 4) ||
@@ -664,7 +728,8 @@ void writeCardFromSerial(const String &line) {
   }
   VisitorCard record{};
   memcpy(record.magic, "LIBR", 4);
-  record.version = 1;
+  record.version = valueCount == 7 ? 2 : 1;
+  values[6].toCharArray(record.section, sizeof(record.section));
   values[1].toCharArray(record.usn, sizeof(record.usn));
   values[2].toCharArray(record.name, sizeof(record.name));
   values[3].toCharArray(record.department, sizeof(record.department));
@@ -757,7 +822,7 @@ void setup() {
   else Serial.println(F("WARNING: Bluetooth start failed."));
 
   Serial.println(F("Ready. Scan a registered NFC card."));
-  Serial.println(F("Register card over USB Serial: WRITE|USN|Name|Department|Year|VisitorType"));
+  Serial.println(F("Register card over USB Serial: WRITE|USN|Name|Department|Year|VisitorType[|Section]"));
 }
 
 void loop() {

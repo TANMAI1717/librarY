@@ -99,6 +99,44 @@ class ClassExportTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_recorded_section_precedes_roster_and_survives_excel(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "05_12_2026.csv"
+            roster = Path(folder) / "student_sections.csv"
+            header = ",".join(backend.VISIT_FIELDS) + "\n"
+            path.write_text(header + "abc,Example,CSE,1,STUDENT,2026-12-05,11:01,,A\n")
+            rows = backend.class_export_rows(path, roster)
+            self.assertEqual(backend.student_class(rows[0]), GROUP)
+            roster.write_text("usn,section\nabc,B\nold,B\n")
+            with path.open("a") as handle:
+                handle.write("old,Legacy,CSE,1,STUDENT,2026-12-05,11:02,,\n")
+            rows = backend.class_export_rows(path, roster)
+            self.assertEqual([row["section"] for row in rows], ["B", "A"])
+            target = Path(folder) / "daily.xlsx"
+            backend.build_daily_workbook(path, target)
+            self.assertTrue(backend.daily_workbook_matches(path, target))
+            book = load_workbook(target)
+            self.assertEqual(book["Visits"]["I1"].value, "section")
+            self.assertEqual(book["Visits"]["I2"].value, "A")
+            book.close()
+            backend.save_class_attendance(target, rows, DAY, GROUP, "11:00", "12:00")
+            book = load_workbook(target)
+            self.assertEqual(list(book.active.values)[4:], [("abc", "Example", "11:01")])
+            book.close()
+
+    def test_section_sync_upgrade_and_conflicts(self):
+        name = "05_12_2026.csv"
+        old = ",".join(backend.CSV_FIELDS)
+        row = "abc,Example,CSE,1,STUDENT,2026-12-05,11:01,"
+        legacy = f"{old}\n{row}\n".encode()
+        upgraded = f"{old},section\n{row}11:05,\n{row},A\n".encode()
+        backend.validate_daily_csv(upgraded, name, saved=legacy)
+        closed = upgraded.replace(b",,A", b",11:30,A")
+        backend.validate_daily_csv(closed, name, saved=upgraded)
+        for changed in (b"B", b""):
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                backend.validate_daily_csv(closed.replace(b",A", b"," + changed), name, saved=upgraded)
+
     def test_no_matches(self):
         self.assertEqual(backend.class_arrivals([visit("A", "10:00")], DAY, GROUP, "11:00", "12:00"), ([], 0))
 
