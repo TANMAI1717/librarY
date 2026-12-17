@@ -37,6 +37,9 @@
  *   Writing a card replaces any NDEF data on it.
  *   Card contents: USN/Roll No, name, department, year, visitor type, optional section.
  *
+ * USB Serial clock commands (115200 baud, Newline):
+ *   TIME                       Read the local clock.
+ *   TIME|YYYY-MM-DD HH:MM:SS   Set the current local date and time.
  * USB Serial registration command:
  *   WRITE|USN|Name|Department|Year|VisitorType[|Section]
  * Example:
@@ -62,6 +65,7 @@
 #include <SD.h>
 #include <Wire.h>
 #include <RTClib.h>
+#include <Preferences.h>
 #include <MFRC522.h>
 #include <BluetoothSerial.h>
 #include <ctype.h>
@@ -140,6 +144,94 @@ String isoDate(const DateTime &now) {
 
 String timeString(const DateTime &now) {
   return twoDigits(now.hour()) + ":" + twoDigits(now.minute()) + ":" + twoDigits(now.second());
+}
+
+// The compiler supplies a wall-clock time, not the upload time or a time zone.
+// Keep local time on the DS3231. USB TIME can correct upload delay or a zone change.
+bool validClock(const DateTime &dt) {
+  return dt.year() >= 2000 && dt.year() <= 2099 && dt.month() >= 1 && dt.month() <= 12 &&
+         dt.day() >= 1 && dt.day() <= 31 && dt.hour() < 24 && dt.minute() < 60 &&
+         dt.second() < 60 && dt.isValid();
+}
+
+void printClock() {
+  if (rtcReady) {
+    DateTime current = rtc.now();
+    if (validClock(current) && !rtc.lostPower()) {
+      Serial.println("RTC local time: " + isoDate(current) + " " + timeString(current));
+      return;
+    }
+    rtcReady = false;
+  }
+  Serial.println(F("RTC unavailable. Check DS3231 wiring and send TIME|YYYY-MM-DD HH:MM:SS."));
+}
+
+bool setClock(const DateTime &target) {
+  rtc.adjust(target);
+  DateTime actual = rtc.now();
+  rtcReady = validClock(actual) && !rtc.lostPower() &&
+             actual.unixtime() - target.unixtime() <= 1U;
+  if (!rtcReady) Serial.println(F("RTC update failed verification. Logging paused."));
+  return rtcReady;
+}
+
+void startClock() {
+  if (!rtc.begin()) {
+    Serial.println(F("WARNING: DS3231 not detected."));
+    return;
+  }
+  const DateTime built(F(__DATE__), F(__TIME__));
+  const DateTime current = rtc.now();
+  rtcReady = validClock(current) && !rtc.lostPower();
+
+  // A restart or a later battery failure must not replay an old build timestamp.
+  Preferences settings;
+  if (validClock(built) && settings.begin("library-rtc", false)) {
+    const uint32_t stamp = built.unixtime();
+    if (stamp > settings.getUInt("build", 0)) {
+      if (!rtcReady || current.unixtime() < stamp) {
+        Serial.println(F("Setting approximate local time from the new build. Verify with TIME."));
+        setClock(built);
+      }
+      if (rtcReady && settings.putUInt("build", stamp) != sizeof(stamp)) {
+        Serial.println(F("WARNING: Could not save RTC build marker."));
+      }
+    }
+    settings.end();
+  } else {
+    Serial.println(F("Automatic RTC setup unavailable. Use USB TIME."));
+  }
+  if (rtcReady) Serial.println(F("DS3231 ready."));
+  printClock();
+}
+
+void setClockFromSerial(const String &line) {
+  // Require exactly TIME|YYYY-MM-DD HH:MM:SS. Validate before touching the clock.
+  const char pattern[] = "TIME|####-##-## ##:##:##";
+  if (line.length() != sizeof(pattern) - 1) {
+    Serial.println(F("Usage: TIME|YYYY-MM-DD HH:MM:SS"));
+    return;
+  }
+  for (size_t i = 0; i < sizeof(pattern) - 1; ++i) {
+    if (pattern[i] == '#' ? !isDigit(line[i]) : line[i] != pattern[i]) {
+      Serial.println(F("Usage: TIME|YYYY-MM-DD HH:MM:SS"));
+      return;
+    }
+  }
+  const int year = line.substring(5, 9).toInt();
+  DateTime target(year, line.substring(10, 12).toInt(), line.substring(13, 15).toInt(),
+                  line.substring(16, 18).toInt(), line.substring(19, 21).toInt(),
+                  line.substring(22, 24).toInt());
+  if (year < 2000 || year > 2099 || !validClock(target)) {
+    Serial.println(F("Invalid local date or time. Use years 2000-2099."));
+    return;
+  }
+  if (!rtc.begin()) {
+    rtcReady = false;
+    Serial.println(F("WARNING: DS3231 not detected."));
+    return;
+  }
+  if (setClock(target)) printClock();
 }
 
 String dailyFilename(const DateTime &now) {
@@ -495,6 +587,11 @@ bool recordVisit(const VisitorCard &visitor) {
   }
 
   DateTime now = rtc.now();
+  if (!validClock(now) || rtc.lostPower()) {
+    rtcReady = false;
+    Serial.println(F("Invalid RTC time. Set TIME|YYYY-MM-DD HH:MM:SS over USB."));
+    return false;
+  }
   String path = dailyFilename(now);
   if (!restoreDailyFile(path)) {
     Serial.println(F("Could not restore the daily CSV backup."));
@@ -747,7 +844,10 @@ void pollUsbSerial() {
     if (c == '\n') {
       line.trim();
       if (line.startsWith("WRITE|")) writeCardFromSerial(line);
+      else if (line == "TIME") printClock();
+      else if (line.startsWith("TIME|")) setClockFromSerial(line);
       else if (line == "STATUS") {
+        printClock();
         Serial.printf("SD=%s RTC=%s Bluetooth=%s\n", sdReady ? "OK" : "FAIL", rtcReady ? "OK" : "FAIL", "LibraryRegister-ESP32");
       }
       line = "";
@@ -797,14 +897,7 @@ void setup() {
   digitalWrite(SD_CS_PIN, HIGH);
 
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-  rtcReady = rtc.begin();
-  if (rtcReady) {
-    if (rtc.lostPower()) {
-      Serial.println(F("RTC lost power. Set its time from compile time."));
-      rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
-    }
-    Serial.println(F("DS3231 ready."));
-  } else Serial.println(F("WARNING: DS3231 not detected."));
+  startClock();
 
   sdReady = SD.begin(SD_CS_PIN, sdSPI);
   Serial.println(sdReady ? F("microSD ready.") : F("WARNING: microSD initialisation failed."));
