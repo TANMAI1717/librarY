@@ -64,6 +64,7 @@ from library_register_backend import (
     DeviceProtocol,
     NoVisitFiles,
     build_statistics_report,
+    calibrate_reader_clock,
     class_arrivals,
     class_export_rows,
     save_class_attendance,
@@ -3409,6 +3410,110 @@ class VisitsTable(ctk.CTkFrame):
         self.canvas.itemconfigure(f"r{index}", fill=colour)
 
 
+class ReaderClockSheet:
+    """One explicit clock adjustment over USB, independent of visit downloads."""
+
+    def __init__(self, app: LibraryRegisterApp) -> None:
+        self.app = app
+        self.running = False
+        body = Sheet.make_content(app)
+        f = app.fonts
+        Text(body, text="Reader clock", font=f.headline).grid(
+            row=0, column=0, padx=20, pady=(14, 0), sticky="w")
+        Text(body, text="Connect the reader by USB and close Serial Monitor. "
+             "Check this PC’s local time before setting the reader.",
+             font=f.body, anchor="w", justify="left", wraplength=390, height=46
+             ).grid(row=1, column=0, padx=20, sticky="ew")
+        self.pc = Text(body, font=f.headline, anchor="w")
+        self.pc.grid(row=2, column=0, padx=20, pady=6, sticky="ew")
+        ports = ctk.CTkFrame(body, fg_color="transparent")
+        ports.grid(row=3, column=0, padx=20, sticky="ew")
+        ports.columnconfigure(0, weight=1)
+        self.menu = ctk.CTkOptionMenu(
+            ports, values=["Choose USB port"], dynamic_resizing=False, font=f.body,
+            dropdown_font=f.body, text_color=TOKENS["label"], fg_color=TOKENS["sheet_field"],
+            button_color=TOKENS["accent"], command=self.select)
+        self.menu.grid(row=0, column=0, sticky="ew")
+        self.refresh = push_button(ports, f, "Refresh", self.load_ports, width=82)
+        self.refresh.grid(row=0, column=1, padx=(8, 0))
+        self.note = Text(body, font=f.body, height=60, wraplength=390, anchor="w", justify="left")
+        self.note.grid(row=4, column=0, padx=20, pady=4, sticky="ew")
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=5, column=0, padx=20, pady=(0, 18), sticky="e")
+        self.close = push_button(buttons, f, "Close", self.cancel, width=84)
+        self.close.grid(row=0, column=0, padx=10)
+        self.submit = push_button(buttons, f, "Set clock", self.save, default=True)
+        self.submit.grid(row=0, column=1)
+        self.load_ports()
+        self.tick()
+        self.sheet = Sheet(app, anchor=app.clock_button, on_cancel=self.cancel,
+                           on_confirm=self.save, content=body)
+        self.sheet.present(focus=self.menu)
+
+    def tick(self) -> None:
+        self.pc.configure(text=f"This PC     {datetime.now():%d %b %Y   %H:%M:%S}")
+        self.timer = self.app.after(250, self.tick)
+
+    def load_ports(self) -> None:
+        try:
+            ports = [p.device for p in list_ports.comports() if p.vid is not None]
+        except OSError:
+            ports = []
+        self.ports = sorted(ports)
+        self.menu.configure(values=self.ports or ["No USB ports"], state="normal" if ports else "disabled")
+        self.menu.set(self.ports[0] if len(ports) == 1 else "Choose USB port" if ports else "No USB ports")
+        self.select(self.menu.get())
+
+    def select(self, port: str) -> None:
+        self.submit.configure(state="normal" if port in self.ports else "disabled")
+        self.note.configure(text="Pause scans while setting the clock. Saved visits won’t change."
+                            if self.ports else "Connect the USB data cable, then click Refresh.",
+                            text_color=TOKENS["secondary"])
+
+    def cancel(self) -> None:
+        if self.running or self.sheet.closing:
+            return
+        self.app.after_cancel(self.timer)
+        self.sheet.dismiss(then=lambda: self.app._set_busy(False))
+
+    def save(self) -> None:
+        port = self.menu.get()
+        if self.running or self.sheet.closing or port not in self.ports:
+            return
+        self.running = True
+        for control in (self.submit, self.menu, self.close, self.refresh):
+            control.configure(state="disabled")
+        self.note.configure(text="Checking the reader and verifying the clock…", text_color=TOKENS["secondary"])
+        result = Future()
+
+        def worker() -> None:
+            try:
+                result.set_result(calibrate_reader_clock(port))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        def finish() -> None:
+            if not result.done():
+                self.app.after(75, finish)
+                return
+            self.running = False
+            for control in (self.submit, self.menu, self.close, self.refresh):
+                control.configure(state="normal")
+            try:
+                stamp = result.result()
+            except (TimeoutError, RuntimeError, ValueError) as exc:
+                self.note.configure(text=str(exc), text_color=TOKENS["red"])
+            except Exception:
+                self.note.configure(text=f"Could not use {port}. Close Serial Monitor and reconnect the reader.",
+                                    text_color=TOKENS["red"])
+            else:
+                self.note.configure(text=f"Verified at {stamp:%H:%M:%S}. The reader clock is running. "
+                                    "Close this window to resume syncing.", text_color=TOKENS["label"])
+
+        threading.Thread(target=worker, daemon=True).start()
+        finish()
+
+
 class ClassExportSheet:
     """Export arrivals from the whole selected day, independent of the search box."""
 
@@ -3913,6 +4018,7 @@ class LibraryRegisterApp(ctk.CTk):
         # Application state
         self.connection: serial.Serial | None = None
         self.protocol_client: DeviceProtocol | None = None
+        self._last_clock_warning = ""
         self.device_port: str | None = None
         self.synced = False
         self.converted = False
@@ -4160,7 +4266,7 @@ class LibraryRegisterApp(ctk.CTk):
             title="Sync visits",
             description=(
                 f"Pair '{DEVICE_NAME}' in Windows Bluetooth settings. "
-                "Sync Visits checks new and recent files every minute while connected. Full resync checks every day."
+                "Sync Visits checks the clock and recent files every minute. Full resync checks every day."
             ),
             folder=RAW_DIR,
             primary=("Sync Visits", self.search_and_sync),
@@ -4283,6 +4389,11 @@ class LibraryRegisterApp(ctk.CTk):
         actions = ctk.CTkFrame(page, fg_color="transparent")
         actions.grid(row=4, column=0, pady=(16, 0), sticky="e")
         col = 0
+        if step == 1:
+            self.clock_button = push_button(actions, f, "Reader clock…", self.open_reader_clock, width=130)
+            self.clock_button.grid(row=0, column=col, padx=(0, 10))
+            self.action_buttons.append(self.clock_button)
+            col += 1
         if secondary:
             secondary_btn = push_button(actions, f, secondary[0], secondary[1])
             secondary_btn.grid(row=0, column=col, padx=(0, 10))
@@ -4639,6 +4750,7 @@ class LibraryRegisterApp(ctk.CTk):
 
         def poll() -> None:
             self._sync_poll = None
+            failed = []
             if not result.done():
                 self._sync_poll = self.after(100, poll)
                 return
@@ -4665,6 +4777,8 @@ class LibraryRegisterApp(ctk.CTk):
                     self.set_status(f"Auto-sync: {downloaded} new files, {refreshed} updated.", level="success")
             finally:
                 self._set_busy(False)
+            if not failed:
+                self._clock_status()
             self._refresh_after_auto_sync()
 
         try:
@@ -4702,35 +4816,51 @@ class LibraryRegisterApp(ctk.CTk):
         self.set_status("Looking for the desk reader on paired Bluetooth ports…", level="working")
         self.close_connection()
 
+        def found(device) -> None:
+            connection, port = device
+            if connection is None or port is None:
+                self._on_device_not_found()
+                return
+            protocol = DeviceProtocol(connection)
+            self.set_status("Checking all visit files. This may take a while…" if full
+                            else f"Found the reader on {port}. Syncing visits…", level="working")
+            verified: set[date] = set()
+            self._run_sync_job(
+                lambda: sync_remote_csvs(protocol, full=full, verified=verified),
+                lambda result: self._on_sync_success(connection, port, protocol, *result, verified),
+                lambda exc: self._on_sync_error(connection, port, protocol, exc),
+            )
+
+        self._run_sync_job(self._find_device, found, self._on_search_error)
+
+    def _run_sync_job(self, job, success, failure) -> None:
+        """Keep all Tk calls on the main thread, including scheduling callbacks."""
+        result = Future()
+
         def worker() -> None:
             try:
-                connection, port = self._find_device()
+                result.set_result(job())
             except Exception as exc:
-                self.after(0, lambda err=exc: self._on_search_error(err))
-                return
-            if connection is None or port is None:
-                self.after(0, self._on_device_not_found)
-                return
+                result.set_exception(exc)
 
-            protocol = DeviceProtocol(connection)
-            self.after(
-                0,
-                lambda: self.set_status("Checking all visit files. This may take a while…" if full
-                                        else f"Found the reader on {port}. Syncing visits…", level="working"),
-            )
+        def poll() -> None:
+            self._sync_poll = None
+            if not result.done():
+                self._sync_poll = self.after(75, poll)
+                return
             try:
-                verified: set[date] = set()
-                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol, full=full, verified=verified)
-                self.after(
-                    0,
-                    lambda: self._on_sync_success(
-                        connection, port, protocol, downloaded, refreshed, unchanged, failed, verified
-                    ),
-                )
+                value = result.result()
             except Exception as exc:
-                self.after(0, lambda err=exc: self._on_sync_error(connection, port, protocol, err))
+                failure(exc)
+            else:
+                success(value)
 
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except RuntimeError as exc:
+            failure(exc)
+            return
+        poll()
 
     def _on_search_error(self, exc: Exception) -> None:
         self._set_busy(False)
@@ -4770,6 +4900,7 @@ class LibraryRegisterApp(ctk.CTk):
                 "They appear here after the first card is tapped.",
             )
             self.set_status("The reader has no visits yet.", level="info")
+            self._clock_status()
             return
         if isinstance(exc, PermissionError):
             name = Path(exc.filename2 or exc.filename).name if (exc.filename2 or exc.filename) else "A visit file"
@@ -4866,12 +4997,27 @@ class LibraryRegisterApp(ctk.CTk):
             details=self._skipped(failed),
         )
 
+    def _clock_status(self) -> None:
+        reader = self.protocol_client
+        if not isinstance(reader, DeviceProtocol):
+            return
+        if reader.clock_warning:
+            self.set_status(reader.clock_warning, level="warning")
+        elif reader.clock_updated:
+            self.set_status("Reader clock synced and verified. Existing visits are unchanged.", level="success")
+        elif self.status_label.cget("text") == self._last_clock_warning and self._last_clock_warning:
+            self.set_status("Reader clock is in sync.", level="success")
+        self._last_clock_warning = reader.clock_warning
+
     def _sync_status(self, downloaded: int, refreshed: int, unchanged: int, failed: list[str]) -> None:
         skipped = f", {len(failed)} skipped" if failed else ""
         self.set_status(
             f"Visits synced: {downloaded} new, {refreshed} updated, {unchanged} kept{skipped}.",
             level="warning" if failed else "success",
         )
+
+        if not failed:
+            self._clock_status()
 
     def _on_sync_error(
         self,
@@ -4901,15 +5047,12 @@ class LibraryRegisterApp(ctk.CTk):
                         else "Syncing visits from the reader…", level="working")
         protocol = self.protocol_client
 
-        def worker() -> None:
-            try:
-                verified: set[date] = set()
-                downloaded, refreshed, unchanged, failed = sync_remote_csvs(protocol, full=full, verified=verified)
-                self.after(0, lambda: self._on_retry_success(downloaded, refreshed, unchanged, failed, verified))
-            except Exception as exc:
-                self.after(0, lambda err=exc: self._on_retry_error(err))
-
-        threading.Thread(target=worker, daemon=True).start()
+        verified: set[date] = set()
+        self._run_sync_job(
+            lambda: sync_remote_csvs(protocol, full=full, verified=verified),
+            lambda result: self._on_retry_success(*result, verified),
+            self._on_retry_error,
+        )
 
     def _on_retry_success(
         self, downloaded: int, refreshed: int, unchanged: int, failed: list[str], verified: set[date]
@@ -5055,6 +5198,13 @@ class LibraryRegisterApp(ctk.CTk):
         tk.Place.place_configure(sheet.content, x=-4 * width, y=0, width=width)
         self.update_idletasks()
         tk.Place.place_forget(sheet.content)
+
+    def open_reader_clock(self) -> None:
+        if self.is_busy or self.settings_sheet or self.report_sheet or self.class_sheet or self.day_sheet:
+            return
+        self._set_busy(True, quiet=True)
+        self.clock_button._on_leave()
+        ReaderClockSheet(self)
 
     def open_settings(self) -> None:
         if self.is_busy or self.class_sheet or self.settings_sheet or self.report_sheet or self.day_sheet or self._launch is not None:
