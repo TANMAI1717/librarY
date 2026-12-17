@@ -1,6 +1,11 @@
 # Class attendance
 
-Create or update LibraryRegisterData/student_sections.csv beside raw_csv_files.
+For new student stickers, use the reader's USB registration command, for example
+
+    WRITE|DEMO01|Student 01|CSE|2|STUDENT|A
+
+The recorded section takes priority. Only for missing sections, create or
+update LibraryRegisterData/student_sections.csv beside raw_csv_files.
 Use one line per student, for example
 
     usn,section
@@ -12,7 +17,7 @@ Use one line per student, for example
 3. Enter the start and end in 24-hour time. Check the unique student count.
 4. Click Save Excel… and choose the destination. Review the file before sharing it manually.
 
-The export uses the current roster and all visits for the chosen date, independent
+The export uses all visits for the chosen date, independent
 of the search box. Classes are listed when at least one student in the class
 visited that day. Students without complete class information are excluded.
 If a warning appears, verify the roster and reopen Visits before sharing.

@@ -145,10 +145,20 @@ safe location outside `raw_csv_files`, then sync again.
 
 ### Student sections
 
-To show sections in **Visits**, create `student_sections.csv` beside the
-`raw_csv_files` folder in `LibraryRegisterData`. Use the columns `usn,section`,
-with one assignment per student USN. Visits display the current roster
-assignment, including when viewing earlier dates.
+Add the section as the last field when registering a student sticker. The reader
+records it at check-in in the ninth CSV column, `section`. **Visits**, daily Excel
+files and **Export class** use that recorded value. Checkout keeps it unchanged.
+
+Existing stickers and eight-column files still work. For students whose visits
+have no section, **Visits** and **Export class** can look up the current assignment
+in `LibraryRegisterData/student_sections.csv` (columns `usn,section`). Daily
+workbooks preserve the raw visit data, leaving missing sections blank.
+
+Update the desktop app and flash the new sketch before writing section cards.
+The 96-byte version 2 cards use previously reserved space. Older firmware cannot
+read them. On the first successful scan after an upgrade, the reader updates an
+existing eight-column file for that day, leaving prior sections blank. Older days
+are untouched. Avoid downgrading the reader with a nine-column file in use.
 
 To try the layout with synthetic data, run `python library_register_guiDEV.py`
 from `Program(py)/ui` and open **Visits → History**.
@@ -188,14 +198,18 @@ The firmware is [`esp32_codes_1/esp32_codes_1.ino`](esp32_codes_1/esp32_codes_1.
 2. Send the registration command while the card is away from the reader.
 
    ```text
-   WRITE|USN|Name|Department|Year|VisitorType
+   WRITE|USN|Name|Department|Year|VisitorType|Section
    ```
 
    For example:
 
    ```text
-   WRITE|4SF23CS001|Asha Rao|CSE|2|STUDENT
+   WRITE|DEMO01|Student 01|CSE|2|STUDENT|A
    ```
+
+   Use 1–8 letters (A–Z), digits, hyphens or underscores. Lowercase letters
+   are converted to uppercase. Omit the final `|Section` entirely for a card
+   without a section, including staff cards.
 
 3. When prompted, hold the writable sticker on the reader within 10 seconds.
    Wait for `Card registration successful.` This replaces existing sticker data.

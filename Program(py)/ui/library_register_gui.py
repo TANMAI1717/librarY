@@ -69,7 +69,7 @@ from library_register_backend import (
     save_class_attendance,
     student_class,
     convert_all_daily_csvs,
-    load_student_sections,
+    apply_student_sections,
     normalise_type,
     parse_daily_filename,
     safe_csv_rows,
@@ -3471,12 +3471,12 @@ class ClassExportSheet:
             self.sheet.dismiss(then=self.app._on_class_sheet_closed)
 
     def preview(self, *_args):
-        self.submit.configure(state="disabled")
+        self.submit.configure(state="disabled", fg_color=TOKENS["push"], text_color_disabled=TOKENS["secondary"])
         group = self.choices.get(self.menu.get())
         if not group:
-            note = ("Uses all visits on this date and the current section roster."
-                    if self.choices else "No students with a class on this day. Check student_sections.csv "
-                    "in LibraryRegisterData, then reopen Visits.")
+            note = ("Uses recorded sections first, then the roster for missing sections."
+                    if self.choices else "No classes found. Check the student cards or add missing sections to "
+                    "student_sections.csv, then reopen Visits.")
             self.message.configure(text=note, text_color=TOKENS["secondary"])
             return
         start, end = self.start.get().strip(), self.end.get().strip()
@@ -3489,7 +3489,7 @@ class ClassExportSheet:
         if missing:
             note += f"\n{missing} missing class details in this window. Check the roster."
         self.message.configure(text=note, text_color=TOKENS["label"])
-        self.submit.configure(state="normal")
+        self.submit.configure(state="normal", fg_color=TOKENS["accent"])
         return group, start, end
 
     def save(self) -> None:
@@ -3768,14 +3768,10 @@ class VisitsPage(ctk.CTkFrame):
             return
 
         try:
-            sections = load_student_sections(self.SECTION_ROSTER)
+            apply_student_sections(rows, self.SECTION_ROSTER)
         except (OSError, UnicodeError, ValueError, csv.Error) as exc:
             self.app.set_status(f"Could not read section roster: {exc}", level="warning")
-            sections = {}
-
-        for row in rows:
-            student = normalise_type(row["visitor_type"]) == "ST"
-            row["section"] = sections.get(row["roll no/usn no"].strip().casefold(), "") if student else ""
+            apply_student_sections(rows, None)
         rows.sort(key=lambda row: row["in_time"], reverse=True)
         if rows:
             self.export_day, self.export_rows = day, rows
